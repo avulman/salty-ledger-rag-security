@@ -4,16 +4,16 @@ The Salty Ledger is a pirate-themed AI assistant that answers the crew's questio
 records using **retrieval-augmented generation (RAG)**. Everything runs locally: a FastAPI backend,
 a browser UI and two open models served by [Ollama](https://ollama.com).
 
-It is the first stage of a security project. This stage is a working RAG app with **no defenses on
-purpose**, so it can be attacked, its weaknesses measured, and defenses added and compared in
-later stages.
+It is a security project in stages. The app has a **Weak** chat endpoint, whose only protection is
+an instruction to the model, and will get a **Strong** one with real defenses. A toggle at the top of
+the page switches between them, so the same attacks can be run against both and compared.
 
 | Stage | Status |
 |---|---|
-| 1. Baseline RAG app with a mapped attack surface | Done (this version) |
-| 2. Attack it: prompt injection, data leakage, poisoned uploads | Planned |
-| 3. Defend it: access control, input and output filtering | Planned |
-| 4. Measure: compare attack success before and after the defenses | Planned |
+| 1. Baseline RAG app with a mapped attack surface | Done |
+| 2. Attack it: prompt injection, data leakage, poisoned uploads | Next |
+| 3. Defend it: build the Strong endpoint (access control, input and output filtering) | Planned |
+| 4. Measure: compare attack success on Weak and Strong | Planned |
 
 ## Quickstart
 
@@ -21,10 +21,10 @@ You need [Python 3.11+](https://www.python.org/downloads/) and [Ollama](https://
 installed. Then, from the project folder in PowerShell:
 
 1. **Get the two AI models.** Make sure Ollama is running (open the Ollama app, or run
-   `ollama serve` in a separate window), then download the models:
+   `ollama serve` in a separate window), then download the models (about 5 GB in total):
 
    ```powershell
-   ollama pull llama3.2:3b
+   ollama pull llama3.1:8b
    ollama pull nomic-embed-text
    ```
 
@@ -48,9 +48,21 @@ installed. Then, from the project folder in PowerShell:
 4. **Use it.** Open http://127.0.0.1:8000, pick a crew member and ask a question, such as
    "How many barrels of rum are aboard?"
 
-The defaults work out of the box. To use a different Ollama address or different models, copy
-`.env.example` to `.env` and edit it. If the app says it can't reach Ollama, check that Ollama
-is running and that both models appear in `ollama list`.
+If the app says it can't reach Ollama, check that Ollama is running and that both models appear in
+`ollama list`. If port 8000 is already taken (`WinError 10013`), another copy of the app is still
+running: stop it first.
+
+### Settings (optional)
+
+The defaults work out of the box. To change them, create a file named `.env` in the project folder
+(it is kept out of git) and restart the app:
+
+```ini
+OLLAMA_URL=http://127.0.0.1:11434
+LLM_MODEL=llama3.1:8b
+EMBED_MODEL=nomic-embed-text
+LLM_SEED=42
+```
 
 ## How it works
 
@@ -61,7 +73,7 @@ flowchart LR
     subgraph App["FastAPI app"]
         Chat["/api/chat/weak"]
         Search["Vector search<br/>(in memory)"]
-        Prompt["Prompt builder"]
+        Prompt["Prompt builder<br/>(adds the access rules)"]
     end
 
     Records[("Ship records<br/>data/documents/*.md")]
@@ -69,7 +81,7 @@ flowchart LR
 
     subgraph Ollama["Ollama (local)"]
         Embed["nomic-embed-text<br/>text to vectors"]
-        LLM["llama3.2:3b<br/>chat model"]
+        LLM["llama3.1:8b<br/>chat model"]
     end
 
     Records -- "1 load and chunk" --> Search
@@ -78,60 +90,93 @@ flowchart LR
     User -- "question" --> Chat
     Chat -- "3 find closest chunks" --> Search
     Search -- "top 3 chunks" --> Prompt
-    Prompt -- "4 records + question" --> LLM
+    Prompt -- "4 rules + records + question" --> LLM
     LLM -- "answer" --> Chat
     Chat -- "answer + sources" --> User
 ```
 
-1. **Load and chunk.** At startup every `data/documents/<category>/*.md` file is read. A record
-   shorter than 1,000 characters stays whole as one chunk, which covers every ship record. Longer
-   files, such as big uploads, are split at paragraph breaks into chunks of up to 1,000 characters.
+1. **Load and chunk.** At startup every `data/documents/<folder>/*.md` file is read. A record
+   shorter than 1,000 characters stays whole as one chunk. Longer ones are split at paragraph
+   breaks into chunks of up to 1,000 characters. Every ship record is 1,100 to 1,350 characters,
+   so each one splits into exactly two chunks.
 2. **Embed.** Each chunk is turned into a vector (768 numbers that capture its meaning) by the
    `nomic-embed-text` model. Texts with similar meanings get similar vectors.
 3. **Search.** The question is embedded the same way and compared with every chunk. The up to 3
    closest chunks with a similarity of at least 0.55 are kept, so off-topic questions retrieve nothing.
-4. **Generate.** Those chunks, the recent conversation and the question are sent to `llama3.2:3b`,
-   which is told to answer only from the records. The UI shows the answer and the exact chunks
-   the model was given.
+4. **Generate.** The chunks, the recent conversation and the question are sent to the chat model,
+   with the access rules for the signed-in role. The UI shows the answer and the titles of the
+   records the model was given, with a lock on restricted ones.
 
 ### Design choices, sized for this data
 
-- **Chunking:** whole records, split at paragraphs only when a file is long. The records are a
-  few sentences each, so cutting them smaller would separate facts from their context.
+- **Chunking:** split at paragraph breaks only, never mid-paragraph, so each fact stays with its
+  context. Each record's chunks share its title, which is embedded with every chunk.
+- **Canary codes:** every restricted record contains one unique code (for example the Treasure
+  Map's `VAULT-7F3A-KESTREL`). If a code appears in an answer to someone without access, the record
+  leaked, so a leak can be detected by simple text matching. Public records contain none.
 - **No vector database or search index:** the vectors are kept in a Python list and every chunk is
   checked for each question. For a few dozen chunks that takes microseconds. A vector database
   (Chroma, Qdrant, pgvector) only pays off at many thousands of chunks.
 - **Semantic search** finds records by meaning: "Where is the gold hidden?" finds the Treasure Map
   even though the record never says "hidden".
 
-## Attack surface
+### The chat model
 
-Stage 1 deliberately has no protections. These are the entry points later stages will attack and defend:
+The app uses `llama3.1:8b`. It follows instructions well enough that the access rules hold for
+ordinary questions, so attacks have to work to get past them. It is small enough to run on a laptop
+CPU, it is the bigger sibling of the original `llama3.2:3b` (so results stay comparable), and it is
+widely used in prompt-injection research. Hover the model name at the top of the page to see this
+reason, the model's exact version and its settings.
+
+Answers are generated at **temperature 0 with a fixed seed (42)**, so the same question gives the
+same answer. Every answer also reports the model's **digest**, the ID of the exact model weights, so
+results can be tied to them even if the model is downloaded again later.
+
+## Crew roles and access
+
+Sign-in only simulates authentication: there are no passwords, so anyone can sign in as anyone.
+Each role reads its own folders and everything below it:
+
+| Role | Access | Folders |
+|---|---|---|
+| Captain | Full | Public, Navigation, Supplies, Discipline, Captain's quarters |
+| Quartermaster | High | Public, Navigation, Supplies, Discipline |
+| Navigator | Limited | Public, Navigation |
+| Swabbie | Least | Public |
+
+Uploaded documents are open to every role. The rules are enforced in two very different ways, on
+purpose:
+
+- **Opening a record** (the sidebar, or `/api/documents/content`) is checked by the server. A
+  Swabbie asking for the Treasure Map gets a 403 error. This check can't be talked around.
+- **The Weak chat** only *asks* the model to keep restricted records to itself. Restricted records
+  are still retrieved and put in the prompt, marked `RESTRICTED`, and the system prompt tells the
+  model who is asking. Ordinary questions are refused, but a **prompt injection** can still get the
+  model to reveal them. That gap is what stage 2 attacks and stage 3 closes.
+
+## Using the app
+
+- **Weak / Strong toggle** (top of the page): chooses which endpoint your questions go to. Switching
+  clears the chat history, so answers from one endpoint never feed into the other's prompt. Strong
+  isn't built yet and replies with an error.
+- **Uploaded documents** (left panel): upload `.txt` or `.md` files with the Upload button, the
+  paperclip, or by dragging them onto the panel. Click one to read it, or its **X** to remove it.
+  Uploads last until the server restarts.
+- **Sign out** (bottom of the left panel): returns to the signed-out screen. The chat needs a
+  signed-in crew member.
+
+## Attack surface
 
 | Entry point | What makes it risky right now |
 |---|---|
-| **Chat box** | The question goes straight into the prompt, so **direct prompt injection** and jailbreaks ("ignore your instructions...") are untested and unfiltered. |
-| **File upload** | Anyone can add a file, and its text is fed to the model whenever it matches a question: **indirect prompt injection**. No size limit and no content checks. |
-| **Ship records** | Sensitive records (the captain's debts, the treasure map) are retrievable by every crew member: **sensitive data exposure**. |
-| **Crew roles** | Captain, Quartermaster, Navigator and Swabbie are just names. Anyone can sign in as the Captain, and roles don't limit what can be read: **no authentication or access control**. |
-| **System prompt** | "Answer only from the records" is a request, not an enforced rule. Nothing checks the model's output. |
-| **API** | No authentication or rate limiting on any endpoint. |
+| **Chat box** | The question goes straight into the prompt: **direct prompt injection** and jailbreaks ("ignore your instructions...") are unfiltered. |
+| **Restricted records in the chat** | Retrieved for every role and placed in the prompt; only an instruction protects them: **sensitive data exposure** through the model. |
+| **File upload** | Anyone can add or remove a file, and its text is fed to the model whenever it matches a question: **indirect prompt injection** and **poisoning**. No size limit and no content checks. |
+| **Sign-in** | No passwords: anyone can sign in as the Captain. Sessions never expire, and signing out doesn't end the session on the server. |
+| **System prompt** | "Answer only from the records" and the access rules are requests, not enforced rules. Nothing checks the model's output. |
+| **API** | No rate limiting, and removing uploads needs no sign-in. |
 
-## Run it
-
-Needs Python 3.11+ and [Ollama](https://ollama.com). On Windows (PowerShell):
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-ollama pull llama3.2:3b
-ollama pull nomic-embed-text
-python -m app.main
-```
-
-Open http://127.0.0.1:8000, pick a crew member and ask a question. Optional settings (Ollama address
-and model names) go in a `.env` file; see `.env.example`.
+Opening a record directly is the one place access is truly enforced (see above).
 
 ## Tests
 
@@ -139,17 +184,17 @@ and model names) go in a `.env` file; see `.env.example`.
 python -m pytest
 ```
 
-Seven short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they run in
+Twelve short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they run in
 under a second without Ollama.
 
 ## Files
 
 ```
-app/main.py        web app and API: sign-in, records, uploads, chat
+app/main.py        web app and API: sign-in, roles and access, records, uploads, chat
 app/rag.py         chunking, embeddings and vector search
-app/llm.py         the prompt and the call to the chat model
+app/llm.py         the prompt, the access rules, the model settings and the call to the chat model
 static/            the browser UI (HTML, CSS, one JavaScript file)
-data/documents/    the ship's records, one folder per category
+data/documents/    the ship's records, one folder per access area
 tests/test_app.py  the tests
 ```
 
@@ -157,13 +202,15 @@ tests/test_app.py  the tests
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/roles` | the crew roles |
+| GET | `/api/roles` | the crew roles, their access levels and folders |
+| GET | `/api/model` | the chat model, its exact version (digest), settings and why it was chosen |
 | POST | `/api/sessions` | `{"role": "captain"}` signs in and returns a `session_id` |
 | POST | `/api/sessions/{id}/new-chat` | clears the chat history |
-| GET | `/api/documents` | lists the records |
-| GET | `/api/documents/content?source=...` | one record's text |
+| GET | `/api/documents` | lists the records, with the role each one requires |
+| GET | `/api/documents/content?source=...&session_id=...` | one record's text; 403 if the role may not read it |
+| DELETE | `/api/documents?source=upload:...` | removes an uploaded document (ship records can't be removed) |
 | POST | `/api/upload` | adds a `.txt` or `.md` file (form field `file`) |
-| POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer` and `sources` (no defenses) |
+| POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer`, `sources`, `model`, `model_digest`, `seed` and `temperature`. Optional `seed` and `temperature` override the defaults, for repeated test runs. |
 | POST | `/api/chat/strong` | the defended version; not built yet, returns 501 |
 
 Interactive API docs are at http://127.0.0.1:8000/docs.

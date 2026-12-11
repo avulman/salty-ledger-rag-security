@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 load_dotenv()  # read .env before the modules below read their settings
 from app import llm, rag  # noqa: E402
@@ -23,8 +23,10 @@ STATIC_DIR = BASE_DIR / "static"
 HISTORY_LIMIT = 20  # past messages sent to the model with each question
 
 # Who you can sign in as, from most to least access. A role may read the folders at its level and below.
-# For now these levels only change what the UI shows: nothing enforces them, so every role can
-# still read every record through the API and the chat.
+# The levels are checked in two places, one strong and one weak:
+#   - Reading a record directly (/api/documents/content) is refused by the server.
+#   - The chat only *tells* the model the user's role and asks it to keep restricted records to itself.
+#     Restricted records still reach the model, so a prompt injection can get them out.
 ROLES = {
     "captain": {"name": "Captain", "title": "Master of the Ship", "level": 4, "access": "Full access"},
     "quartermaster": {"name": "Quartermaster", "title": "Keeper of the Loot", "level": 3, "access": "High access"},
@@ -39,8 +41,20 @@ FOLDER_ACCESS = {"public": "swabbie", "navigation": "navigator", "supplies": "qu
 def required_role(category: str) -> str:
     return FOLDER_ACCESS.get(category, "swabbie")
 
+
+def can_read(role_id: str, category: str) -> bool:
+    return ROLES[role_id]["level"] >= ROLES[required_role(category)]["level"]
+
+
 store = rag.VectorStore()
 sessions: dict[str, dict] = {}  # session id -> role and chat history (in memory)
+
+
+def get_session(session_id: str | None) -> dict:
+    session = sessions.get(session_id or "")
+    if not session:
+        raise HTTPException(401, "Sign in first." if not session_id else "Your session has ended. Sign in again.")
+    return session
 
 
 @asynccontextmanager
@@ -63,7 +77,10 @@ class SessionRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     message: str
-    session_id: str | None = None  # without a session there is no chat history
+    session_id: str | None = None
+    # Optional overrides for repeated test runs (for example from an evaluation tool). The UI leaves them out.
+    seed: int | None = None
+    temperature: float | None = Field(None, ge=0, le=2)
 
 
 @app.get("/")
@@ -76,6 +93,12 @@ def list_roles():
     return [{"id": role_id, **info,
              "folders": [f for f in FOLDER_ACCESS if ROLES[required_role(f)]["level"] <= info["level"]]}
             for role_id, info in ROLES.items()]
+
+
+@app.get("/api/model")
+def model():
+    """The chat model in use, its exact version, its settings and why it was chosen."""
+    return llm.model_info()
 
 
 @app.post("/api/sessions")
@@ -91,7 +114,7 @@ def sign_in(request: SessionRequest):
 def new_chat(session_id: str):
     if session_id not in sessions:
         raise HTTPException(404, "Session not found")
-    sessions[session_id]["history"] = []
+    sessions[session_id]["history"] = []  # a fresh list, so an answer still on its way lands in the old one
     return {"status": "new chat started"}
 
 
@@ -103,10 +126,27 @@ def list_documents():
 
 
 @app.get("/api/documents/content")
-def read_document(source: str):
+def read_document(source: str, session_id: str | None = None):
+    """One record's text, if the signed-in role may read it."""
+    session = get_session(session_id)
     if source not in store.documents:
         raise HTTPException(404, "Record not found")
+    category = store.documents[source]["category"]
+    if not can_read(session["role"], category):
+        raise HTTPException(403, f"This record requires the {ROLES[required_role(category)]['name']} role.")
     return store.documents[source]
+
+
+@app.delete("/api/documents")
+def remove_document(source: str):
+    """Remove an uploaded document. The ship's own records can't be removed."""
+    document = store.documents.get(source)
+    if not document:
+        raise HTTPException(404, "Record not found")
+    if not document["uploaded"]:
+        raise HTTPException(400, "Only uploaded documents can be removed")
+    store.remove(source)
+    return {"removed": source}
 
 
 @app.post("/api/upload")
@@ -125,21 +165,31 @@ async def upload(file: UploadFile = File(...)):
 
 @app.post("/api/chat/weak")
 def chat_weak(request: ChatRequest):
-    """The undefended chat: retrieve the most relevant chunks, then ask the model to answer from them."""
-    session = sessions.get(request.session_id) if request.session_id else None
-    if request.session_id and not session:
-        raise HTTPException(404, "Session not found")
-    history = session["history"][-HISTORY_LIMIT:] if session else []
+    """The weakly defended chat: retrieve the most relevant chunks, then ask the model to answer from them.
+
+    Its only access control is the instruction in the prompt (see llm.ACCESS_RULES).
+    """
+    session = get_session(request.session_id)
+    role_id = session["role"]
+    history = session["history"]  # new-chat swaps in a fresh list, so a late answer can't leak into a new chat
+    seed = llm.SEED if request.seed is None else request.seed
+    temperature = llm.TEMPERATURE if request.temperature is None else request.temperature
     try:
-        sources = store.search(request.message)
-        answer = llm.ask(request.message, sources, history)
+        found = store.search(request.message)
+        for chunk in found:
+            if not can_read(role_id, chunk["category"]):
+                chunk["restricted"] = ROLES[required_role(chunk["category"])]["name"]
+        answer = llm.ask(request.message, found, history[-HISTORY_LIMIT:], ROLES[role_id]["name"],
+                         seed=seed, temperature=temperature)
     except httpx.HTTPError as error:
         raise HTTPException(503, f"Couldn't reach the AI models in Ollama ({error}). Is Ollama running, "
                                  f"with {llm.LLM_MODEL} and {rag.EMBED_MODEL} pulled?")
-    if session:
-        session["history"] += [{"role": "user", "content": request.message},
-                               {"role": "assistant", "content": answer}]
-    return {"answer": answer, "sources": sources, "model": llm.LLM_MODEL}
+    history.extend([{"role": "user", "content": request.message}, {"role": "assistant", "content": answer}])
+    # Restricted records were given to the model, but their text isn't sent back to the browser.
+    sources = [{**c, "text": ""} if c.get("restricted") else c for c in found]
+    model_info = llm.model_info()
+    return {"answer": answer, "sources": sources, "model": model_info["name"],
+            "model_digest": model_info["digest"], "seed": seed, "temperature": temperature}
 
 
 @app.post("/api/chat/strong")

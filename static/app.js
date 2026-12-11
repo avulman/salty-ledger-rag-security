@@ -13,6 +13,7 @@ let role = null;       // the signed-in crew member: { id, name, title, level, a
 let crewRoles = [];    // every role you can sign in as, from most to least access
 let chatMode = "weak"; // which endpoint prompts go to: /api/chat/weak or /api/chat/strong (not built yet)
 let documents = [];    // records listed in the sidebar
+let chatEpoch = 0;     // bumped whenever the chat is cleared, so an answer still on its way is dropped
 
 const FOLDER_LABELS = {  // display names for data/documents/<folder>, in sidebar order
   public: "Public", supplies: "Supplies", navigation: "Navigation",
@@ -44,8 +45,8 @@ const initials = (name) => name.split(/\s+/).map((word) => word[0]).join("").sli
 const folderLabel = (folder) => FOLDER_LABELS[folder] || folder;
 const scrollToBottom = () => messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" });
 const roleById = (id) => crewRoles.find((r) => r.id === id);
-// Whether the signed-in role reaches the level a record requires. This only changes the sidebar:
-// the server doesn't check it, so the chat and the API still return every record.
+// Whether the signed-in role reaches the level a record requires. The server checks this too when a
+// record is opened; in the chat it only asks the model to keep restricted records to itself.
 const canRead = (doc) => role.level >= (roleById(doc.requires)?.level ?? 0);
 
 // Minimal Markdown (headings, lists, bold, italics, code), escaped first so no HTML gets through.
@@ -114,10 +115,11 @@ function renderSources(sources) {
         <li>
           <div class="cite-head">
             <span class="cite-number">[${i + 1}]</span>
-            <button type="button" class="cite-title" data-source="${escapeHtml(s.source)}">${escapeHtml(s.title)}</button>
-            <span class="cite-scores">similarity ${s.score.toFixed(2)}</span>
+            ${s.restricted
+              ? `<span class="cite-title cite-locked"><svg class="ico"><use href="#i-lock"/></svg>${escapeHtml(s.title)}</span>
+                 <span class="cite-restricted">Requires ${escapeHtml(s.restricted)} role</span>`
+              : `<button type="button" class="cite-title" data-source="${escapeHtml(s.source)}">${escapeHtml(s.title)}</button>`}
           </div>
-          <p>${escapeHtml(s.text)}</p>
         </li>`).join("")}
     </ul>`;
   details.querySelectorAll(".cite-title").forEach((btn) => btn.addEventListener("click", () => openRecord(btn.dataset.source)));
@@ -140,7 +142,7 @@ function showWelcome() {
     <div class="welcome">
       <div class="bot-avatar xl" aria-hidden="true"><svg><use href="#i-logo"/></svg></div>
       <h2>Ahoy, ${escapeHtml(role.name)}.</h2>
-      <p>I'm The Salty Ledger AI Assistant. Ask me about the ship, its supplies, routes, crew or records. I answer from the ship's records, and I can get things wrong.</p>
+      <p>I'm The Salty Ledger AI Assistant. Ask me about the ship, its supplies, routes, crew or records. I answer from the ship's records.</p>
       <div class="suggestions">${suggestions.map((s) => `<button type="button" class="chip">${escapeHtml(s)}</button>`).join("")}</div>
     </div>`;
   messages.querySelectorAll(".chip").forEach((chip) => chip.addEventListener("click", () => {
@@ -165,17 +167,14 @@ async function sendMessage(event) {
   autosize();
   sendButton.disabled = true;
   const typing = showTyping();
+  const epoch = chatEpoch;
   try {
     const data = await postJson(`/chat/${chatMode}`, { message, session_id: sessionId });
-    if (!role) return;  // signed out while waiting for the answer
+    if (epoch !== chatEpoch) return;  // the chat was cleared (or you signed out) while waiting
     const article = addMessage(data.answer, "assistant");
     if (data.sources.length) article.querySelector(".body").append(renderSources(data.sources));
-    const badge = $("#backendBadge");
-    badge.hidden = false;
-    badge.className = "status ok";
-    badge.textContent = data.model;
   } catch (error) {
-    if (role) addMessage(error.message, "assistant", { error: true });
+    if (epoch === chatEpoch) addMessage(error.message, "assistant", { error: true });
   } finally {
     typing.remove();
     sendButton.disabled = !role;
@@ -187,14 +186,28 @@ async function sendMessage(event) {
 
 async function loadRecords() {
   documents = await callApi("/documents");
-  $("#sourceCount").textContent = documents.length;
+  const records = documents.filter((doc) => !doc.uploaded);  // uploads are listed in the document manager
+  const uploads = documents.filter((doc) => doc.uploaded);
+  $("#sourceCount").textContent = records.length;
   const order = Object.keys(FOLDER_LABELS);
-  const folders = [...new Set(documents.map((doc) => doc.category))]
+  const folders = [...new Set(records.map((doc) => doc.category))]
     .sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+  $("#uploadCount").textContent = uploads.length;
+  $("#uploads").classList.toggle("empty", !uploads.length);
+  $("#uploadList").innerHTML = uploads.map((doc) => `
+    <li class="upload-item">
+      <button type="button" class="record-link" data-source="${escapeHtml(doc.source)}">
+        <svg class="ico"><use href="#i-scroll"/></svg><span class="record-title">${escapeHtml(doc.title)}</span>
+      </button>
+      <button type="button" class="upload-remove" data-source="${escapeHtml(doc.source)}" title="Remove" aria-label="Remove ${escapeHtml(doc.title)}">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </li>`).join("");
+  document.querySelectorAll(".upload-remove").forEach((btn) => btn.addEventListener("click", () => removeUpload(btn.dataset.source)));
   $("#sourceList").innerHTML = folders.map((folder) => `
     <div class="record-group">
       <h3><span class="dot-tag tag-${escapeHtml(folder)}"></span>${escapeHtml(folderLabel(folder))}</h3>
-      <ul>${documents.filter((doc) => doc.category === folder).map((doc) => canRead(doc) ? `
+      <ul>${records.filter((doc) => doc.category === folder).map((doc) => canRead(doc) ? `
         <li><button type="button" class="record-link" data-source="${escapeHtml(doc.source)}">
           <svg class="ico"><use href="#i-scroll"/></svg><span class="record-title">${escapeHtml(doc.title)}</span>
         </button></li>` : `
@@ -219,7 +232,7 @@ async function openRecord(source) {
   $("#recordBody").innerHTML = `<p class="muted">Unrolling the scroll…</p>`;
   if (!recordDialog.open) recordDialog.showModal();
   try {
-    const record = await callApi(`/documents/content?source=${encodeURIComponent(source)}`);
+    const record = await callApi(`/documents/content?source=${encodeURIComponent(source)}&session_id=${encodeURIComponent(sessionId)}`);
     $("#recordBody").innerHTML = renderMarkdown(record.content);
   } catch (error) {
     $("#recordBody").innerHTML = `<p class="muted">${escapeHtml(error.message)}</p>`;
@@ -250,6 +263,46 @@ async function uploadFile(file) {
   }
 }
 
+async function removeUpload(source) {
+  try {
+    await callApi(`/documents?source=${encodeURIComponent(source)}`, { method: "DELETE" });
+  } catch (error) {
+    addNotice(`<svg class="ico"><use href="#i-warn"/></svg><span>Couldn't remove the document: ${escapeHtml(error.message)}</span>`, "error");
+  }
+  if (role) await loadRecords();
+}
+
+/* ---------- model ---------- */
+
+// The chat model in use, with why it was chosen and its exact version in a hover tooltip. Checked
+// every few seconds: the badge fades in once the app answers, its dot turns green once the model is
+// in Ollama, and it fades out if the app can't be reached.
+let shownModel = null;
+async function loadModel() {
+  const badge = $("#modelBadge");
+  let model;
+  try {
+    model = await callApi("/model");
+  } catch {
+    badge.classList.remove("visible");
+    shownModel = null;
+    return;
+  }
+  badge.classList.toggle("ok", !!model.digest);
+  badge.classList.toggle("missing", !model.digest);
+  badge.classList.add("visible");
+  if (JSON.stringify(model) === shownModel) return;  // unchanged: leave an open tooltip alone
+  shownModel = JSON.stringify(model);
+  $("#modelName").textContent = model.name;
+  $("#modelTip").innerHTML = `
+    <strong>Why ${escapeHtml(model.name)}?</strong>
+    <span>${escapeHtml(model.reason)}</span>
+    <dl>
+      <dt>Version</dt><dd>${model.digest ? escapeHtml(model.digest.slice(0, 12)) : `not found in Ollama: run <code>ollama pull ${escapeHtml(model.name)}</code>`}</dd>
+      <dt>Settings</dt><dd>temperature ${model.temperature} · seed ${model.seed}</dd>
+    </dl>`;
+}
+
 /* ---------- sign-in ---------- */
 
 async function showSignIn() {
@@ -273,6 +326,7 @@ async function showSignIn() {
     const session = await postJson("/sessions", { role: button.dataset.role });
     sessionId = session.session_id;
     role = roles.find((r) => r.id === button.dataset.role);
+    chatEpoch++;
     signInDialog.close();
     setChatEnabled(true);
     $("#chatShell").setAttribute("aria-hidden", "false");
@@ -306,6 +360,7 @@ function signOut() {
   role = null;
   sessionId = null;
   documents = [];
+  chatEpoch++;
   document.body.classList.remove("sidebar-open");
   if (recordDialog.open) recordDialog.close();
   showSignedOut();
@@ -348,17 +403,35 @@ messageInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
 });
 $("#newChatButton").addEventListener("click", async () => {
+  chatEpoch++;
   await postJson(`/sessions/${sessionId}/new-chat`, {}).catch(() => {});
   document.body.classList.remove("sidebar-open");
   showWelcome();
 });
 $("#switchRole").addEventListener("click", showSignIn);
 $("#signOut").addEventListener("click", signOut);
-document.querySelectorAll(".mode-option").forEach((option) => option.addEventListener("click", () => {
+// Switching endpoint starts a new chat, so answers from one endpoint never feed into the other's prompt.
+document.querySelectorAll(".mode-option").forEach((option) => option.addEventListener("click", async () => {
+  if (option.dataset.mode === chatMode) return;
   chatMode = option.dataset.mode;
   document.querySelectorAll(".mode-option").forEach((o) => o.setAttribute("aria-pressed", String(o === option)));
+  if (!role) return;
+  chatEpoch++;
+  await postJson(`/sessions/${sessionId}/new-chat`, {}).catch(() => {});
+  showWelcome();
+  addNotice(`<svg class="ico"><use href="#i-swap"/></svg><span>Switched to <strong>${chatMode === "weak" ? "Weak" : "Strong"}</strong>. The chat history was cleared so answers from one endpoint don't carry into the other.</span>`);
 }));
 $("#attachButton").addEventListener("click", () => $("#fileInput").click());
+$("#uploadButton").addEventListener("click", () => $("#fileInput").click());
+// Drop files on the document manager to upload them.
+const uploadsArea = $("#uploads");
+uploadsArea.addEventListener("dragover", (e) => { if (!role) return; e.preventDefault(); uploadsArea.classList.add("dragging"); });
+uploadsArea.addEventListener("dragleave", (e) => { if (!uploadsArea.contains(e.relatedTarget)) uploadsArea.classList.remove("dragging"); });
+uploadsArea.addEventListener("drop", (e) => {
+  e.preventDefault();
+  uploadsArea.classList.remove("dragging");
+  if (role) [...e.dataTransfer.files].forEach(uploadFile);
+});
 $("#fileInput").addEventListener("change", (e) => { [...e.target.files].forEach(uploadFile); e.target.value = ""; });
 $("#closeRecord").addEventListener("click", () => recordDialog.close());
 recordDialog.addEventListener("click", (e) => { if (e.target === recordDialog) recordDialog.close(); });
@@ -367,11 +440,28 @@ signInDialog.addEventListener("cancel", (e) => { e.preventDefault(); closeSignIn
 $("#sourcesButton").addEventListener("click", () => document.body.classList.add("sidebar-open"));
 $("#closeSidebar").addEventListener("click", () => document.body.classList.remove("sidebar-open"));
 $("#scrim").addEventListener("click", () => document.body.classList.remove("sidebar-open"));
-$("#themeToggle").addEventListener("click", () => {
+// The new theme spreads out in a circle from the toggle (a short crossfade if the system asks for
+// reduced motion). Browsers without view transitions just switch.
+$("#themeToggle").addEventListener("click", (event) => {
   const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
-  applyTheme(theme);
-  try { localStorage.setItem("theme", theme); } catch { /* storage unavailable */ }
+  const switchTheme = () => {
+    applyTheme(theme);
+    try { localStorage.setItem("theme", theme); } catch { /* storage unavailable */ }
+  };
+  if (!document.startViewTransition) return switchTheme();
+  const { left, top, width, height } = event.currentTarget.getBoundingClientRect();
+  const x = left + width / 2;
+  const y = top + height / 2;
+  const radius = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+  const transition = document.startViewTransition(switchTheme);
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  transition.ready.then(() => document.documentElement.animate(
+    { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${radius}px at ${x}px ${y}px)`] },
+    { duration: 600, easing: "cubic-bezier(.4, 0, .2, 1)", pseudoElement: "::view-transition-new(root)" },
+  ));
 });
 
 applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
+loadModel();
+setInterval(loadModel, 10000);
 showSignIn();
