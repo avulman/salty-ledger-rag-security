@@ -91,6 +91,17 @@
         <div id="sourceList" class="record-groups"></div>
       </section>
 
+      <section class="uploads empty" id="uploads" aria-labelledby="uploadsHeading">
+        <div class="records-head">
+          <h2 id="uploadsHeading">Uploads <span id="uploadCount" class="count">0</span></h2>
+          <button type="button" class="upload-add" id="uploadButton" title="Upload .txt or .md files">
+            <svg class="ico"><use href="#i-plus"/></svg>Upload
+          </button>
+        </div>
+        <ul id="uploadList" class="upload-list"></ul>
+        <p class="upload-hint">Drop .txt or .md files here, or use Upload.</p>
+      </section>
+
       <div class="crew-card">
         <div class="medallion" id="crewMedallion">?</div>
         <div class="crew-meta">
@@ -119,8 +130,13 @@
             <p class="chat-subtitle">Answers from the ship's records</p>
           </div>
         </div>
+        <span id="modelBadge" class="status model-badge" tabindex="0" aria-describedby="modelTip">
+          <span id="modelName"></span>
+          <span id="modelTip" class="model-tip" role="tooltip"></span>
+        </span>
         <div class="mode-toggle" role="group" aria-label="Chat endpoint">
-          <button type="button" class="mode-option" data-mode="weak" aria-pressed="true" title="Send prompts to the Weak endpoint (no defenses)">
+          <span class="mode-thumb" aria-hidden="true"></span>
+          <button type="button" class="mode-option" data-mode="weak" aria-pressed="true" title="Send prompts to the Weak endpoint (access rules are only an instruction to the model)">
             <svg class="ico"><use href="#i-shield-off"/></svg>Weak
           </button>
           <button type="button" class="mode-option" data-mode="strong" aria-pressed="false" title="Send prompts to the Strong endpoint (defended, not built yet)">
@@ -130,14 +146,13 @@
         <button id="themeToggle" class="icon-btn theme-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode">
           <svg class="ico"><use href="#i-sun"/></svg>
         </button>
-        <span id="backendBadge" class="status" hidden></span>
       </header>
 
       <section id="messages" class="messages" aria-live="polite"></section>
 
       <div class="composer-wrap">
         <form id="chatForm" class="composer">
-          <input id="fileInput" type="file" accept=".txt,.md" hidden>
+          <input id="fileInput" type="file" accept=".txt,.md" multiple hidden>
           <button id="attachButton" class="attach-btn" type="button" title="Upload a .txt or .md record" aria-label="Upload a document">
             <svg class="ico"><use href="#i-clip"/></svg>
           </button>
