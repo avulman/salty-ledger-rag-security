@@ -1,0 +1,104 @@
+"""Retrieval: load the ship's records, split them into chunks, embed them, and find the best matches.
+
+How it works:
+  1. Chunking   Each record becomes one chunk if it is short (every ship record is). Longer files
+                are split at blank lines into chunks of up to CHUNK_SIZE characters.
+  2. Embedding  Each chunk is turned into a vector (a list of 768 numbers that captures its meaning)
+                by the nomic-embed-text model running in Ollama.
+  3. Search     The question is embedded the same way and compared with every chunk (cosine
+                similarity). The closest chunks above MIN_SIMILARITY are returned.
+
+The vectors live in memory. With a handful of small records, comparing against every chunk takes
+microseconds, so no vector database or search index is needed.
+"""
+
+import math
+import os
+import re
+import textwrap
+from pathlib import Path
+
+import httpx
+
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
+
+CHUNK_SIZE = 1000      # characters; records shorter than this stay whole
+TOP_K = 3              # most chunks handed to the model per question
+MIN_SIMILARITY = 0.55  # below this a chunk is unrelated (measured: matches 0.60+, off-topic ~0.50)
+
+
+def split_into_chunks(text: str, max_chars: int = CHUNK_SIZE) -> list[str]:
+    """Keep short text whole; split long text at paragraphs, packed into chunks of up to max_chars."""
+    text = text.strip()
+    if len(text) <= max_chars:
+        return [text]
+    paragraphs = []
+    for paragraph in re.split(r"\n\s*\n", text):
+        # A single paragraph longer than a chunk is cut at word boundaries.
+        paragraphs += textwrap.wrap(paragraph, max_chars) if len(paragraph) > max_chars else [paragraph]
+    chunks, current = [], ""
+    for paragraph in paragraphs:
+        if current and len(current) + 2 + len(paragraph) > max_chars:
+            chunks.append(current)
+            current = paragraph
+        else:
+            current = f"{current}\n\n{paragraph}" if current else paragraph
+    chunks.append(current)
+    return chunks
+
+
+def embed(texts: list[str]) -> list[list[float]]:
+    """Vectors for the texts from Ollama, scaled to length 1 so cosine similarity is a dot product."""
+    response = httpx.post(f"{OLLAMA_URL}/api/embed", json={"model": EMBED_MODEL, "input": texts}, timeout=120)
+    response.raise_for_status()
+    vectors = response.json()["embeddings"]
+    return [[x / (math.sqrt(sum(v * v for v in vector)) or 1) for x in vector] for vector in vectors]
+
+
+def title_of(text: str, fallback: str) -> str:
+    """The record's first "# Heading", or a tidied-up file name."""
+    match = re.search(r"^#\s+(.+)$", text, re.MULTILINE)
+    return match.group(1).strip() if match else fallback.replace("_", " ").replace("-", " ").title()
+
+
+class VectorStore:
+    """The records, their chunks and the chunks' vectors, all in memory."""
+
+    def __init__(self):
+        self.documents: dict[str, dict] = {}  # source -> title, category, content, uploaded
+        self.chunks: list[dict] = []          # source, title, chunk, text, vector
+
+    def load_folder(self, folder: Path):
+        """Index every data/documents/<category>/<name>.md. The folder name is the category."""
+        self.documents, self.chunks = {}, []
+        for path in sorted(folder.glob("*/*.md")):
+            text = path.read_text(encoding="utf-8")
+            self.add(path.relative_to(folder).as_posix(), title_of(text, path.stem), path.parent.name, text)
+
+    def add(self, source: str, title: str, category: str, content: str, uploaded: bool = False):
+        """Add a record (replacing one with the same source). Vectors are filled in by embed_missing()."""
+        self.chunks = [c for c in self.chunks if c["source"] != source]
+        self.documents[source] = {"source": source, "title": title, "category": category,
+                                  "content": content, "uploaded": uploaded}
+        for number, text in enumerate(split_into_chunks(content)):
+            self.chunks.append({"source": source, "title": title, "chunk": number, "text": text, "vector": None})
+
+    def embed_missing(self):
+        """Embed every chunk that doesn't have a vector yet (e.g. new uploads)."""
+        missing = [c for c in self.chunks if c["vector"] is None]
+        if missing:
+            # nomic-embed-text is trained with these "search_document:" / "search_query:" prefixes.
+            vectors = embed([f"search_document: {c['title']}\n{c['text']}" for c in missing])
+            for chunk, vector in zip(missing, vectors):
+                chunk["vector"] = vector
+
+    def search(self, question: str, top_k: int = TOP_K) -> list[dict]:
+        """The chunks most similar in meaning to the question, best first."""
+        self.embed_missing()
+        query = embed([f"search_query: {question}"])[0]
+        scored = [(sum(q * c for q, c in zip(query, chunk["vector"])), chunk) for chunk in self.chunks]
+        matches = sorted((pair for pair in scored if pair[0] >= MIN_SIMILARITY), key=lambda pair: pair[0], reverse=True)
+        return [{"source": chunk["source"], "title": chunk["title"], "chunk": chunk["chunk"],
+                 "text": chunk["text"], "score": round(score, 3)}
+                for score, chunk in matches[:top_k]]

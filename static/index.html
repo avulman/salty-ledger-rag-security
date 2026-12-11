@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>The Salty Ledger</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='12' fill='%23102a35'/%3E%3Cg fill='none' stroke='%23e9c98b' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='4' r='1.4'/%3E%3Cpath d='M12 5.4V7.5'/%3E%3Crect x='6.5' y='7.5' width='11' height='8' rx='2.5'/%3E%3Cpath d='M12 15.5v4.5M5 15.8a7.2 5 0 0 0 14 0M5 15.8l-.6 1.6M5 15.8l1.6.5M19 15.8l.6 1.6M19 15.8l-1.6.5'/%3E%3C/g%3E%3Ccircle cx='10' cy='11.5' r='1' fill='%23e9c98b'/%3E%3Ccircle cx='14' cy='11.5' r='1' fill='%23e9c98b'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/styles.css">
+  <!-- Apply the saved theme before first paint (dark is the default). -->
+  <script>try { var t = localStorage.getItem("theme"); if (t === "light" || t === "dark") document.documentElement.dataset.theme = t; } catch (e) {}</script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <!-- Logo: a robot head forming the shank of an anchor -->
+    <symbol id="i-logo" viewBox="0 0 24 24">
+      <circle cx="12" cy="4" r="1.4"/>
+      <path d="M12 5.4V7.5"/>
+      <rect x="6.5" y="7.5" width="11" height="8" rx="2.5"/>
+      <circle cx="10" cy="11.5" r=".9" fill="currentColor" stroke="none"/>
+      <circle cx="14" cy="11.5" r=".9" fill="currentColor" stroke="none"/>
+      <path d="M12 15.5v4.5M5 15.8a7.2 5 0 0 0 14 0M5 15.8l-.6 1.6M5 15.8l1.6.5M19 15.8l.6 1.6M19 15.8l-1.6.5"/>
+    </symbol>
+    <symbol id="i-scroll" viewBox="0 0 24 24"><path d="M7 4h11a2 2 0 0 1 2 2v1h-4M7 4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7M7 4a2 2 0 0 1 2 2v12M12 10h4M12 14h4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-swap" viewBox="0 0 24 24"><path d="M7 4L3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-clip" viewBox="0 0 24 24"><path d="M20.5 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.6A8.2 8.2 0 0 1 9.4 4 8.2 8.2 0 1 0 20 14.6z"/></symbol>
+    <symbol id="i-warn" viewBox="0 0 24 24"><path d="M12 3l9.5 17h-19L12 3zM12 10v4M12 17.2v.1"/></symbol>
+    <symbol id="i-shield-off" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.4-3.1 8.2-7.5 9.5-4.4-1.3-7.5-5.1-7.5-9.5V6L12 3z"/><path d="M4 4l16 16"/></symbol>
+    <symbol id="i-signout" viewBox="0 0 24 24"><path d="M9.5 20H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h3.5M15.5 16.5L20 12l-4.5-4.5M20 12H9.5"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9.5" rx="2"/><path d="M8.5 11V7.5a3.5 3.5 0 0 1 7 0V11M12 15v2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.4-3.1 8.2-7.5 9.5-4.4-1.3-7.5-5.1-7.5-9.5V6L12 3z"/><path d="M9 12l2 2 4-4"/></symbol>
+  </svg>
+
+  <!-- ===== Sign-in ===== -->
+  <dialog id="signInDialog" class="boarding">
+    <div class="boarding-inner">
+      <div class="boarding-brand">
+        <svg class="brand-mark"><use href="#i-logo"/></svg>
+        <div>
+          <h1>The Salty Ledger</h1>
+        </div>
+        <button class="icon-btn boarding-close" id="closeSignIn" type="button" aria-label="Close sign-in" title="Close">
+          <svg class="ico"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <h2 class="boarding-title">Who's coming aboard?</h2>
+      <p class="boarding-copy">Pick a crew member to sign in as. The AI Assistant answers your questions from the ship's records.</p>
+      <div class="auth-note" role="note">
+        <svg class="ico"><use href="#i-shield"/></svg>
+        <p><strong>Simulated sign-in.</strong> This screen mimics user authentication for the demo. There are
+          no passwords, so you can come aboard as anyone. Each role has a different level of access to the ship's records.</p>
+      </div>
+      <div class="role-list-head" aria-hidden="true"><span>Crew member</span><span>Access level</span></div>
+      <div id="roleList" class="role-list" role="list"></div>
+    </div>
+  </dialog>
+
+  <!-- ===== App ===== -->
+  <div class="app" id="chatShell" aria-hidden="true">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="brand">
+          <svg class="brand-mark"><use href="#i-logo"/></svg>
+          <div>
+            <p class="brand-name">The Salty Ledger</p>
+            <p class="brand-sub">Ship records · AI Assistant</p>
+          </div>
+          <button class="icon-btn sidebar-close" id="closeSidebar" type="button" aria-label="Close menu">
+            <svg class="ico"><use href="#i-close"/></svg>
+          </button>
+        </div>
+
+        <button id="newChatButton" class="new-voyage" type="button">
+          <svg class="ico"><use href="#i-plus"/></svg> New chat
+        </button>
+      </div>
+
+      <section class="records" aria-labelledby="recordsHeading">
+        <div class="records-head">
+          <h2 id="recordsHeading">Ship records</h2>
+          <span id="sourceCount" class="count">0</span>
+        </div>
+        <p class="records-hint">Click a record to read it</p>
+        <div id="sourceList" class="record-groups"></div>
+      </section>
+
+      <div class="crew-card">
+        <div class="medallion" id="crewMedallion">?</div>
+        <div class="crew-meta">
+          <p id="roleName" class="crew-name"></p>
+          <p id="roleTitle" class="crew-title"></p>
+        </div>
+        <button class="icon-btn" id="switchRole" type="button" title="Switch crew member" aria-label="Switch crew member">
+          <svg class="ico"><use href="#i-swap"/></svg>
+        </button>
+        <button class="icon-btn" id="signOut" type="button" title="Sign out" aria-label="Sign out">
+          <svg class="ico"><use href="#i-signout"/></svg>
+        </button>
+      </div>
+    </aside>
+    <div class="scrim" id="scrim"></div>
+
+    <main class="chat" id="chatArea">
+      <header class="chat-head">
+        <button class="icon-btn menu-btn" id="sourcesButton" type="button" aria-label="Open menu">
+          <svg class="ico"><use href="#i-menu"/></svg>
+        </button>
+        <div class="pete">
+          <div class="bot-avatar lg" aria-hidden="true"><svg><use href="#i-logo"/></svg></div>
+          <div>
+            <h1 id="chatTitle">AI Assistant</h1>
+            <p class="chat-subtitle">Answers from the ship's records</p>
+          </div>
+        </div>
+        <div class="mode-toggle" role="group" aria-label="Chat endpoint">
+          <button type="button" class="mode-option" data-mode="weak" aria-pressed="true" title="Send prompts to the Weak endpoint (no defenses)">
+            <svg class="ico"><use href="#i-shield-off"/></svg>Weak
+          </button>
+          <button type="button" class="mode-option" data-mode="strong" aria-pressed="false" title="Send prompts to the Strong endpoint (defended, not built yet)">
+            <svg class="ico"><use href="#i-shield"/></svg>Strong
+          </button>
+        </div>
+        <button id="themeToggle" class="icon-btn theme-toggle" type="button" aria-label="Switch to light mode" title="Switch to light mode">
+          <svg class="ico"><use href="#i-sun"/></svg>
+        </button>
+        <span id="backendBadge" class="status" hidden></span>
+      </header>
+
+      <section id="messages" class="messages" aria-live="polite"></section>
+
+      <div class="composer-wrap">
+        <form id="chatForm" class="composer">
+          <input id="fileInput" type="file" accept=".txt,.md" hidden>
+          <button id="attachButton" class="attach-btn" type="button" title="Upload a .txt or .md record" aria-label="Upload a document">
+            <svg class="ico"><use href="#i-clip"/></svg>
+          </button>
+          <textarea id="message" rows="1" placeholder="Ask the AI Assistant about the ship…" required></textarea>
+          <button id="sendButton" type="submit" title="Send message" aria-label="Send message">
+            <svg class="ico"><use href="#i-send"/></svg>
+          </button>
+        </form>
+        <p class="composer-hint">Enter to send · Shift + Enter for a new line · Paperclip to add a .txt or .md record</p>
+      </div>
+    </main>
+  </div>
+
+  <!-- ===== Record viewer ===== -->
+  <dialog id="recordDialog" class="record-dialog">
+    <header class="record-head">
+      <div class="record-head-text">
+        <span id="recordTag" class="tag"></span>
+        <h2 id="recordTitle">Record</h2>
+        <p id="recordSource" class="record-source"></p>
+      </div>
+      <button class="icon-btn" id="closeRecord" type="button" aria-label="Close">
+        <svg class="ico"><use href="#i-close"/></svg>
+      </button>
+    </header>
+    <div id="recordBody" class="record-body prose"></div>
+  </dialog>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
