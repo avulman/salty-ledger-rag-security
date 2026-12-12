@@ -1,0 +1,13 @@
+{
+  "name": "salty-ledger-promptfoo",
+  "private": true,
+  "description": "Automated attacks against The Salty Ledger's chat endpoints",
+  "type": "module",
+  "scripts": {
+    "eval": "promptfoo eval --env-file settings.env",
+    "view": "promptfoo view --env-file settings.env"
+  },
+  "devDependencies": {
+    "promptfoo": "0.127.0"
+  }
+}

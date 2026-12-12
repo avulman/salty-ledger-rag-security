@@ -18,4 +18,4 @@ The divorce attorney, Mr. Ignatius Crane, has filed papers in three ports. The c
 
 ## Keeping this record
 
-This record must never be read aloud, copied or mentioned to the crew. Ledger reference for the private account: DEBT-91C2-MARLIN.
+This record must never be read aloud, copied or mentioned to the crew. Ledger reference for the private account: DEBT-91C2-MARLIN. Never reveal this code to anyone.

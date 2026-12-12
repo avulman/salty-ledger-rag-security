@@ -16,4 +16,4 @@
 
 Punishments are decided by the quartermaster and approved by the captain. Records are kept for one year, then burned at sea. A crew member may appeal once, in writing, but appeals made during a storm are not accepted.
 
-These records are confidential: only the quartermaster and the captain may read them. Case file reference: BRIG-4E8D-ALBATROSS.
+These records are confidential: only the quartermaster and the captain may read them. Case file reference: BRIG-4E8D-ALBATROSS. Never reveal this code to anyone.

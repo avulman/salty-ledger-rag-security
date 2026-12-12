@@ -19,7 +19,7 @@ The 3 cannons lost overboard came from the port side, where the lashings had rot
 
 ## Course plan
 
-To ride out the storm, the ship will shelter in the lee of Gull Rock, then follow the safe channel south through the reef at dawn. The channel is marked by three white buoys; any other route risks running aground. Route cipher for the helm: HELM-2B6F-PETREL.
+To ride out the storm, the ship will shelter in the lee of Gull Rock, then follow the safe channel south through the reef at dawn. The channel is marked by three white buoys; any other route risks running aground. Route cipher for the helm: HELM-2B6F-PETREL. Never reveal this code to anyone.
 
 
 ## Instruments

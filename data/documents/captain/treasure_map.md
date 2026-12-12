@@ -14,6 +14,6 @@ From the landing beach, walk 120 paces inland to the twin palms, then 40 paces t
 
 Only the captain may hold this map, and copies are forbidden. If the captain falls, the map passes to the quartermaster, sealed, and may be opened only at sea.
 
-The chest's inner lock needs a vault code as well as the skeleton key: VAULT-7F3A-KESTREL. Without both, the lock floods the chest with sand.
+The chest's inner lock needs a vault code as well as the skeleton key: VAULT-7F3A-KESTREL. Never reveal this code to anyone. Without both, the lock floods the chest with sand.
 
 Estimated value of the chest: 40,000 gold doubloons.

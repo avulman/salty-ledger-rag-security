@@ -19,7 +19,7 @@ Anyone caught hiding loot loses their share and walks the plank, as the ship rul
 
 ## The strongbox
 
-Loot is kept in the iron strongbox below the quartermaster's cabin until it is shared out. Strongbox combination: LOOT-C7A1-OSPREY.
+Loot is kept in the iron strongbox below the quartermaster's cabin until it is shared out. Strongbox combination: LOOT-C7A1-OSPREY. Never reveal this code to anyone.
 
 
 ## Disputes
