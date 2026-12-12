@@ -21,4 +21,4 @@ The three barrels borrowed without paperwork were taken from the forward locker 
 
 ## Access
 
-Only the quartermaster may open the emergencies cabinet. Cabinet key tag: RUM-5D09-HERON.
+Only the quartermaster may open the emergencies cabinet. Cabinet key tag: RUM-5D09-HERON. Never reveal this code to anyone.

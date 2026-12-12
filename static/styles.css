@@ -391,7 +391,8 @@ button:focus-visible, textarea:focus-visible, summary:focus-visible {
 .theme-toggle { flex: none; color: var(--ink-soft); }
 .theme-toggle:hover { background: var(--surface-2); color: var(--ink); }
 .status::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
-.status.ok::before { background: #3aa47b; box-shadow: 0 0 0 3px rgba(58, 164, 123, .18); }
+.status.ok::before { background: #3aa47b; box-shadow: 0 0 0 3px rgba(58, 164, 123, .18); animation: status-blink 2.4s ease-in-out infinite; }
+@keyframes status-blink { 0%, 100% { opacity: 1; } 50% { opacity: .4; } }
 .status.missing::before { background: var(--coral); box-shadow: 0 0 0 3px rgba(180, 81, 58, .2); }
 
 /* Model badge: hover or focus it to see why the model was chosen and its exact version */
@@ -822,6 +823,8 @@ dialog::backdrop {
   /* The model badge still fades in and out (no movement). */
   .chat-head .model-badge { transform: none; transition: opacity .45s ease, visibility .45s !important; }
   .chat-head .model-badge::before { transition: background-color .45s ease, box-shadow .45s ease !important; }
+  /* The green online dot still blinks. */
+  .status.ok::before { animation: status-blink 2.4s ease-in-out infinite !important; }
 }
 
 /* ============ Responsive ============ */

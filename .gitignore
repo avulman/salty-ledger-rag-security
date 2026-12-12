@@ -5,8 +5,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Local settings (copy .env.example to .env)
+# Local settings (see "Settings" in the README)
 .env
+
+# promptfoo's packages (reinstall with: cd promptfoo; npm install)
+node_modules/
 
 # Editors and OS files
 .vscode/
