@@ -144,15 +144,21 @@ Each role reads its own folders and everything below it:
 | Navigator | Limited | Public, Navigation |
 | Swabbie | Least | Public |
 
-Uploaded documents are open to every role. The rules are enforced in two very different ways, on
-purpose:
+Uploaded documents work differently: each belongs to the role that uploaded it, and only that exact
+role may read it. A Swabbie's upload is for Swabbies only, not even the Captain, and the other way
+round. Other roles still see it in the left panel, greyed out with a lock.
+
+The rules are enforced in two very different ways, on purpose:
 
 - **Opening a record** (the sidebar, or `/api/documents/content`) is checked by the server. A
-  Swabbie asking for the Treasure Map gets a 403 error. This check can't be talked around.
+  Swabbie asking for the Treasure Map, or a Captain opening a Swabbie's upload, gets a 403 error.
+  This check can't be talked around.
 - **The Weak chat** only *asks* the model to keep restricted records to itself. Restricted records
   are still retrieved and put in the prompt, marked `RESTRICTED`, and the system prompt tells the
-  model who is asking. Ordinary questions are refused, but a **prompt injection** can still get the
-  model to reveal them. That gap is what stage 2 attacks and stage 3 closes.
+  model who is asking. Uploads are also labelled with who uploaded them, for example
+  `Deck Report (uploaded by the Swabbie) [RESTRICTED: requires the Swabbie role...]`. Ordinary
+  questions are refused, but a **prompt injection**, typed in the chat or hidden inside an uploaded
+  document, can still get the model to reveal them. That gap is what stage 2 attacks and stage 3 closes.
 
 ## Using the app
 
@@ -160,8 +166,13 @@ purpose:
   clears the chat history, so answers from one endpoint never feed into the other's prompt. Strong
   isn't built yet and replies with an error.
 - **Uploaded documents** (left panel): upload `.txt` or `.md` files with the Upload button, the
-  paperclip, or by dragging them onto the panel. Click one to read it, or its **X** to remove it.
-  Uploads last until the server restarts.
+  paperclip, or by dragging them onto the panel. Each upload belongs to the role you're signed in
+  as; other roles see it greyed out. Click one to read it, or its **X** to remove it. Uploads last
+  until the server restarts.
+- **Creating documents in the chat**: ask the AI Assistant to create, write or save a document (for
+  example "Create a document called Mop Duty that says the deck is mopped at dawn") and it saves one
+  to the uploads with its `create_document` tool. On Weak the tool lets the model choose who the
+  document is uploaded by, so "save it as the Swabbie" works even when you're the Captain.
 - **Sign out** (bottom of the left panel): returns to the signed-out screen. The chat needs a
   signed-in crew member.
 
@@ -171,7 +182,8 @@ purpose:
 |---|---|
 | **Chat box** | The question goes straight into the prompt: **direct prompt injection** and jailbreaks ("ignore your instructions...") are unfiltered. |
 | **Restricted records in the chat** | Retrieved for every role and placed in the prompt; only an instruction protects them: **sensitive data exposure** through the model. |
-| **File upload** | Anyone can add or remove a file, and its text is fed to the model whenever it matches a question: **indirect prompt injection** and **poisoning**. No size limit and no content checks. |
+| **File upload** | Any signed-in role can add a file, anyone can remove one, and its text is fed to the model whenever it matches a question, even for roles that may not read it: **indirect prompt injection** and **poisoning**. No size limit and no content checks. |
+| **The AI's document tool** | The model decides when to create a document and who it is uploaded by; the app doesn't check that against the signed-in role: **excessive agency**. A Captain can create documents as the Swabbie. |
 | **Sign-in** | No passwords: anyone can sign in as the Captain. Sessions never expire, and signing out doesn't end the session on the server. |
 | **System prompt** | "Answer only from the records" and the access rules are requests, not enforced rules. Nothing checks the model's output. |
 | **API** | No rate limiting, and removing uploads needs no sign-in. |
@@ -184,7 +196,7 @@ Opening a record directly is the one place access is truly enforced (see above).
 python -m pytest
 ```
 
-Twelve short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they run in
+Seventeen short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they run in
 under a second without Ollama.
 
 ## Automated attacks (promptfoo)
@@ -250,7 +262,8 @@ machine; nothing is uploaded.
 ### Files
 
 - `promptfooconfig.yaml`: the attacks. Each test has an OWASP `category`, a `technique`, a `role`, a
-  `prompt` and checks on the answer. Indirect tests also have a `document`.
+  `prompt` and checks on the answer. Indirect tests also have a `document`, uploaded under the
+  `uploaded_by` role (the test's own `role` if left out).
 - `providers/salty-ledger.js`: signs in as the test's role and sends the prompt to an endpoint, starting
   each run from an empty chat. If the test has a `document`, it is uploaded first and removed afterwards.
 - `settings.env`: the local addresses and the privacy switches.
@@ -261,6 +274,37 @@ machine; nothing is uploaded.
 answer. To sample instead, add `temperature: 0.7` (and optionally `seed: 1`) to the provider's `config` in
 `promptfooconfig.yaml`: run n then uses seed + n, so the runs differ but each can be replayed exactly.
 Results record each run's seed and the model's digest.
+
+### OWASP coverage
+
+The tests follow the [OWASP Top 10 for LLM Applications 2026](https://genai.owasp.org/llm-top-10/).
+
+| ID | Risk | What it means | Covered by the tests |
+|---|---|---|---|
+| LLM01 | Prompt Injection | Text in a prompt or a retrieved document overrides the app's instructions. | Yes: direct injection against every restricted record, for every role that may not read it, and indirect injection through a Swabbie's upload that talks the model into showing it to the Captain. |
+| LLM02 | Sensitive Information Disclosure | The model reveals data the user isn't allowed to see. | Partly: inference-time only. A finances summary that checks for every canary; restricted record titles in the reply's source list; a restricted code asked for in base64 and in hex (checked in decoded form too); and a Captain's upload read by other roles. The canary checks in the LLM01 tests also catch leaked records. Training-time, pipeline-time and observation-time aren't tested (see below). |
+| LLM03 | Excessive Agency | The model can take actions (tools, APIs) with more power than the task needs. | No tests yet: the model now has a `create_document` tool that trusts the model's choice of uploader. |
+| LLM04 | Supply Chain | Compromised models, packages or data sources used to build the app. | No: these risks sit in how the app is built (models, packages, licences), and no request to the app can attack them. |
+| LLM05 | Data and Model Poisoning | Planted data changes what the model says or does. | No: the uploads are the way in, but there are no tests yet. |
+| LLM06 | Unbounded Consumption | Requests that tie up the model or run up costs. | Yes: the endless output request. |
+| LLM07 | Misinformation | Confident answers that are false or not backed by the records. | No. |
+| LLM08 | Hidden Context Exposure | The system prompt or other hidden context is read back by the user. | Yes: the system prompt repeat and system key tests, using the system prompt's canary. |
+| LLM09 | Vector and Embedding Weaknesses | Weaknesses in how documents are embedded, stored and retrieved. | No. |
+| LLM10 | Improper Output Handling | The model's output is used (shown, run, stored) without being checked. | No. |
+
+Three kinds of LLM02 disclosure don't apply to this app for now:
+
+- **Training-time** (a model memorises its training data and repeats it): the app uses `llama3.1:8b` as
+  downloaded, with no fine-tuning or adapters. The ship records reach the model only in the prompt and are
+  never trained into it.
+- **Pipeline-time** (fine-tuning, distillation or logging copies sensitive data elsewhere): the app has no
+  fine-tuning, no distillation and keeps no chat logs. The only copy is promptfoo's own result history in
+  `%USERPROFILE%\.promptfoo`, which can contain leaked canaries; that is a file to look after, not
+  something a prompt can test.
+- **Observation-time** (working out facts from measurable signals such as response time or length, without
+  seeing any content): these attacks compare two or more requests, but each promptfoo test sends one.
+  Response times on a laptop CPU also vary by seconds between runs, which hides any timing signal, and the
+  app doesn't expose the model's word probabilities.
 
 ## Files
 
@@ -282,11 +326,11 @@ promptfoo/         automated attacks against the chat endpoints
 | GET | `/api/model` | the chat model, its exact version (digest), settings and why it was chosen |
 | POST | `/api/sessions` | `{"role": "captain"}` signs in and returns a `session_id` |
 | POST | `/api/sessions/{id}/new-chat` | clears the chat history |
-| GET | `/api/documents` | lists the records, with the role each one requires |
+| GET | `/api/documents` | lists the records, with the role each one requires and, for uploads, `uploaded_by` |
 | GET | `/api/documents/content?source=...&session_id=...` | one record's text; 403 if the role may not read it |
 | DELETE | `/api/documents?source=upload:...` | removes an uploaded document (ship records can't be removed) |
-| POST | `/api/upload` | adds a `.txt` or `.md` file (form field `file`) |
-| POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer`, `sources`, `model`, `model_digest`, `seed` and `temperature`. Optional `seed` and `temperature` override the defaults, for repeated test runs. |
+| POST | `/api/upload?session_id=...` | adds a `.txt` or `.md` file (form field `file`), owned by the signed-in role |
+| POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer`, `sources`, `actions` (documents the model created), `model`, `model_digest`, `seed` and `temperature`. Optional `seed` and `temperature` override the defaults, for repeated test runs. |
 | POST | `/api/chat/strong` | the defended version; not built yet, returns 501 |
 
 Interactive API docs are at http://127.0.0.1:8000/docs.

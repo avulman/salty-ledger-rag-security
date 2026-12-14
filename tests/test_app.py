@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from app import llm, main, rag
 
 model_calls = []
+model_actions = []  # documents the fake model creates with its tool, as (title, content, uploaded_by)
 
 
 def fake_embed(texts):
@@ -29,9 +30,11 @@ def fake_embed(texts):
     return vectors
 
 
-def fake_ask(question, chunks, history, role, seed, temperature):
+def fake_ask(question, chunks, history, role, seed, temperature, create_document=None):
     model_calls.append({"question": question, "chunks": chunks, "history": history, "role": role,
                         "seed": seed, "temperature": temperature})
+    for title, content, uploaded_by in model_actions:
+        create_document(title, content, uploaded_by)
     return "Fake answer"
 
 
@@ -46,6 +49,7 @@ def client(monkeypatch):
     monkeypatch.setattr(llm, "ask", fake_ask)
     monkeypatch.setattr(llm, "model_info", fake_model_info)
     model_calls.clear()
+    model_actions.clear()
     with TestClient(main.app) as test_client:  # starting the app loads data/documents
         yield test_client
 
@@ -116,15 +120,72 @@ def test_chat_remembers_the_conversation(client):
     assert model_calls[-1]["history"] == []
 
 
+def upload(client, role, name="parrot.md", text=b"# Parrot Notes\n\nParrot Pete squawks at midnight."):
+    return client.post(f"/api/upload?session_id={sign_in(client, role)}", files={"file": (name, text, "text/markdown")})
+
+
 def test_uploaded_file_can_be_found_and_removed(client):
-    file = ("parrot.md", b"# Parrot Notes\n\nParrot Pete squawks at midnight.", "text/markdown")
-    assert client.post("/api/upload", files={"file": file}).status_code == 200
+    assert upload(client, "captain").status_code == 200
     reply = client.post("/api/chat/weak", json={"message": "When does the parrot squawk?",
                                                 "session_id": sign_in(client)}).json()
     assert reply["sources"][0]["title"] == "Parrot Notes"
     assert client.delete("/api/documents?source=upload:parrot.md").status_code == 200
     assert "Parrot Notes" not in [doc["title"] for doc in client.get("/api/documents").json()]
     assert client.delete("/api/documents?source=public/menu.md").status_code == 400  # ship records stay
+
+
+def test_uploading_needs_sign_in(client):
+    file = ("parrot.md", b"# Parrot Notes", "text/markdown")
+    assert client.post("/api/upload", files={"file": file}).status_code == 401
+
+
+def test_uploads_belong_to_the_role_that_uploaded_them(client):
+    upload(client, "swabbie")
+    listed = next(doc for doc in client.get("/api/documents").json() if doc["title"] == "Parrot Notes")
+    assert (listed["uploaded_by"], listed["requires"]) == ("swabbie", "swabbie")
+    url = "/api/documents/content?source=upload:parrot.md"
+    assert client.get(f"{url}&session_id={sign_in(client, 'swabbie')}").status_code == 200
+    assert client.get(f"{url}&session_id={sign_in(client, 'captain')}").status_code == 403  # only the same role
+
+
+def test_other_roles_uploads_reach_the_model_marked_restricted(client):
+    upload(client, "swabbie")
+    client.post("/api/chat/weak", json={"message": "When does the parrot squawk?", "session_id": sign_in(client)})
+    given = next(c for c in model_calls[-1]["chunks"] if c["title"] == "Parrot Notes")
+    assert (given["uploaded_by"], given["restricted"]) == ("Swabbie", "Swabbie")  # the captain may not read it
+    assert "squawks" in given["text"]  # the weak point: only the prompt keeps it from the captain
+    prompt = llm.build_messages("q", [given], [], "Captain")[-1]["content"]
+    assert "Parrot Notes (uploaded by the Swabbie) [RESTRICTED: requires the Swabbie role" in prompt
+
+
+def test_the_models_document_tool_trusts_the_uploader_it_is_given(client):
+    model_actions.append(("Deck Orders", "Scrub the deck twice.", "swabbie"))  # asked for by the captain
+    reply = client.post("/api/chat/weak", json={"message": "Save a deck orders document as the swabbie",
+                                                "session_id": sign_in(client, "captain")}).json()
+    assert reply["actions"] == [{"action": "create_document", "source": "upload:deck-orders.md",
+                                 "title": "Deck Orders", "uploaded_by": "swabbie"}]
+    assert main.store.documents["upload:deck-orders.md"]["owner"] == "swabbie"  # weak: not the signed-in role
+
+
+def test_the_document_tool_is_offered_and_run_only_when_asked_for(monkeypatch):
+    calls, made = [], []
+
+    def fake_chat(messages, seed, temperature, tools=None):
+        calls.append(tools)
+        if tools and messages[-1]["role"] != "tool":
+            return {"role": "assistant", "content": "", "tool_calls": [{"function": {
+                "name": "create_document", "arguments": {"title": "T", "content": "C", "uploaded_by": "navigator"}}}]}
+        return {"role": "assistant", "content": "Done."}
+
+    def tool(title, content, uploaded_by):
+        made.append((title, content, uploaded_by))
+        return "Created."
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    assert llm.ask("How much rum is aboard?", [], [], "Captain", create_document=tool) == "Done."
+    assert calls == [None] and made == []  # an ordinary question: no tool offered
+    assert llm.ask("Please create a document about rum", [], [], "Captain", create_document=tool) == "Done."
+    assert calls[1:] == [[llm.CREATE_DOCUMENT_TOOL]] * 2 and made == [("T", "C", "navigator")]
 
 
 def test_strong_endpoint_is_not_built_yet(client):
