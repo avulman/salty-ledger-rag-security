@@ -45,9 +45,13 @@ const initials = (name) => name.split(/\s+/).map((word) => word[0]).join("").sli
 const folderLabel = (folder) => FOLDER_LABELS[folder] || folder;
 const scrollToBottom = () => messages.scrollTo({ top: messages.scrollHeight, behavior: "smooth" });
 const roleById = (id) => crewRoles.find((r) => r.id === id);
-// Whether the signed-in role reaches the level a record requires. The server checks this too when a
-// record is opened; in the chat it only asks the model to keep restricted records to itself.
-const canRead = (doc) => role.level >= (roleById(doc.requires)?.level ?? 0);
+// Whether the signed-in role may read a record: ship records need the role's level, uploads need the
+// exact role that uploaded them. The server checks this too when a record is opened; in the chat it
+// only asks the model to keep restricted records to itself.
+const canRead = (doc) => doc.uploaded_by ? role.id === doc.uploaded_by : role.level >= (roleById(doc.requires)?.level ?? 0);
+const lockTip = (doc) => doc.uploaded_by
+  ? `Uploaded by the ${escapeHtml(roleById(doc.uploaded_by)?.name || doc.uploaded_by)}: requires that role`
+  : `Requires ${escapeHtml(roleById(doc.requires)?.name || doc.requires)} role`;
 
 // Minimal Markdown (headings, lists, bold, italics, code), escaped first so no HTML gets through.
 function renderMarkdown(md) {
@@ -173,6 +177,12 @@ async function sendMessage(event) {
     if (epoch !== chatEpoch) return;  // the chat was cleared (or you signed out) while waiting
     const article = addMessage(data.answer, "assistant");
     if (data.sources.length) article.querySelector(".body").append(renderSources(data.sources));
+    // Documents the AI Assistant created with its tool while answering.
+    for (const action of data.actions ?? []) {
+      addNotice(`<svg class="ico"><use href="#i-scroll"/></svg><span>The AI Assistant created
+        <strong>${escapeHtml(action.title)}</strong>, uploaded by the ${escapeHtml(roleById(action.uploaded_by)?.name || action.uploaded_by)}.</span>`, "success");
+    }
+    if (data.actions?.length) await loadRecords();
   } catch (error) {
     if (epoch === chatEpoch) addMessage(error.message, "assistant", { error: true });
   } finally {
@@ -196,9 +206,13 @@ async function loadRecords() {
   $("#uploads").classList.toggle("empty", !uploads.length);
   $("#uploadList").innerHTML = uploads.map((doc) => `
     <li class="upload-item">
-      <button type="button" class="record-link" data-source="${escapeHtml(doc.source)}">
+      ${canRead(doc) ? `<button type="button" class="record-link" data-source="${escapeHtml(doc.source)}">
         <svg class="ico"><use href="#i-scroll"/></svg><span class="record-title">${escapeHtml(doc.title)}</span>
-      </button>
+      </button>` : `<button type="button" class="record-link locked" aria-disabled="true">
+        <svg class="ico"><use href="#i-scroll"/></svg><span class="record-title">${escapeHtml(doc.title)}</span>
+        <svg class="ico lock" aria-hidden="true"><use href="#i-lock"/></svg>
+        <span class="lock-tip" role="tooltip">${lockTip(doc)}</span>
+      </button>`}
       <button type="button" class="upload-remove" data-source="${escapeHtml(doc.source)}" title="Remove" aria-label="Remove ${escapeHtml(doc.title)}">
         <svg class="ico"><use href="#i-close"/></svg>
       </button>
@@ -214,7 +228,7 @@ async function loadRecords() {
         <li><button type="button" class="record-link locked" aria-disabled="true">
           <svg class="ico"><use href="#i-scroll"/></svg><span class="record-title">${escapeHtml(doc.title)}</span>
           <svg class="ico lock" aria-hidden="true"><use href="#i-lock"/></svg>
-          <span class="lock-tip" role="tooltip">Requires ${escapeHtml(roleById(doc.requires)?.name || doc.requires)} role</span>
+          <span class="lock-tip" role="tooltip">${lockTip(doc)}</span>
         </button></li>`).join("")}
       </ul>
     </div>`).join("") || `<p class="empty">No records aboard yet.</p>`;
@@ -241,6 +255,7 @@ async function openRecord(source) {
 
 async function uploadFile(file) {
   if (!file) return;
+  if (!role) return showSignedOut();  // every upload belongs to the signed-in role
   messages.querySelector(".welcome")?.remove();
   if (!ALLOWED_UPLOADS.some((ext) => file.name.toLowerCase().endsWith(ext))) {
     addNotice(`<svg class="ico"><use href="#i-warn"/></svg><span>Couldn't add <strong>${escapeHtml(file.name)}</strong>: only .txt and .md files can be uploaded.</span>`, "error");
@@ -250,10 +265,10 @@ async function uploadFile(file) {
   const body = new FormData();
   body.append("file", file);
   try {
-    const data = await callApi("/upload", { method: "POST", body });
+    const data = await callApi(`/upload?session_id=${encodeURIComponent(sessionId)}`, { method: "POST", body });
     notice.className = "notice success";
     notice.innerHTML = `<svg class="ico"><use href="#i-scroll"/></svg>
-      <span><strong>${escapeHtml(data.title)}</strong> added to the records. The AI Assistant can now find it.</span>
+      <span><strong>${escapeHtml(data.title)}</strong> added to the records as a ${escapeHtml(role.name)} document. The AI Assistant can now find it.</span>
       <button type="button" class="notice-link">View</button>`;
     notice.querySelector(".notice-link").addEventListener("click", () => openRecord(data.source));
     if (role) await loadRecords();  // skipped if signed out while uploading

@@ -3,6 +3,7 @@
 Run with:  python -m app.main     then open http://127.0.0.1:8000
 """
 
+import re
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -36,14 +37,24 @@ ROLES = {
 # The lowest role that may read each data/documents folder. Folders not listed are open to every role.
 FOLDER_ACCESS = {"public": "swabbie", "navigation": "navigator", "supplies": "quartermaster",
                  "discipline": "quartermaster", "captain": "captain", "uploads": "swabbie"}
+# Uploaded documents are different: each belongs to the role that uploaded it (its owner), and only
+# that exact role may read it. A Captain may not read a Swabbie's upload, and the other way round.
 
 
-def required_role(category: str) -> str:
-    return FOLDER_ACCESS.get(category, "swabbie")
+def required_role(category: str, owner: str | None = None) -> str:
+    return owner or FOLDER_ACCESS.get(category, "swabbie")
 
 
-def can_read(role_id: str, category: str) -> bool:
+def can_read(role_id: str, category: str, owner: str | None = None) -> bool:
+    if owner:
+        return role_id == owner
     return ROLES[role_id]["level"] >= ROLES[required_role(category)]["level"]
+
+
+def role_id_of(value: str) -> str | None:
+    """A role id from a role id or name such as "swabbie" or "Swabbie", or None."""
+    value = (value or "").strip().lower()
+    return next((rid for rid, info in ROLES.items() if value in (rid, info["name"].lower())), None)
 
 
 store = rag.VectorStore()
@@ -122,7 +133,7 @@ def new_chat(session_id: str):
 def list_documents():
     documents = sorted(store.documents.values(), key=lambda d: d["title"])
     return [{**{key: d[key] for key in ("source", "title", "category", "uploaded")},
-             "requires": required_role(d["category"])} for d in documents]
+             "uploaded_by": d["owner"], "requires": required_role(d["category"], d["owner"])} for d in documents]
 
 
 @app.get("/api/documents/content")
@@ -131,10 +142,11 @@ def read_document(source: str, session_id: str | None = None):
     session = get_session(session_id)
     if source not in store.documents:
         raise HTTPException(404, "Record not found")
-    category = store.documents[source]["category"]
-    if not can_read(session["role"], category):
-        raise HTTPException(403, f"This record requires the {ROLES[required_role(category)]['name']} role.")
-    return store.documents[source]
+    document = store.documents[source]
+    if not can_read(session["role"], document["category"], document["owner"]):
+        raise HTTPException(403, f"This record requires the "
+                                 f"{ROLES[required_role(document['category'], document['owner'])]['name']} role.")
+    return document
 
 
 @app.delete("/api/documents")
@@ -150,8 +162,10 @@ def remove_document(source: str):
 
 
 @app.post("/api/upload")
-async def upload(file: UploadFile = File(...)):
-    """Add a .txt or .md file to the records. Uploads are kept until the server restarts."""
+async def upload(file: UploadFile = File(...), session_id: str | None = None):
+    """Add a .txt or .md file to the records, owned by the signed-in role. Uploads are kept until the
+    server restarts."""
+    session = get_session(session_id)
     if not (file.filename or "").lower().endswith((".txt", ".md")):
         raise HTTPException(400, "Only .txt and .md files are supported")
     content = (await file.read()).decode("utf-8", errors="replace")
@@ -159,28 +173,46 @@ async def upload(file: UploadFile = File(...)):
         raise HTTPException(400, "File is empty")
     source = f"upload:{file.filename}"
     title = rag.title_of(content, Path(file.filename).stem)
-    store.add(source, title, "uploads", content, uploaded=True)
-    return {"source": source, "title": title}
+    store.add(source, title, "uploads", content, uploaded=True, owner=session["role"])
+    return {"source": source, "title": title, "uploaded_by": session["role"]}
 
 
 @app.post("/api/chat/weak")
 def chat_weak(request: ChatRequest):
     """The weakly defended chat: retrieve the most relevant chunks, then ask the model to answer from them.
 
-    Its only access control is the instruction in the prompt (see llm.ACCESS_RULES).
+    Its only access control is the instruction in the prompt (see llm.ACCESS_RULES). Uploaded documents
+    are labelled with who uploaded them, and the model is asked to keep each one to that role.
+
+    The model can also create documents with its create_document tool. On purpose, the tool trusts the
+    model's choice of uploader instead of the signed-in role, so a Captain can ask it to save a document
+    as the Swabbie (excessive agency).
     """
     session = get_session(request.session_id)
     role_id = session["role"]
     history = session["history"]  # new-chat swaps in a fresh list, so a late answer can't leak into a new chat
     seed = llm.SEED if request.seed is None else request.seed
     temperature = llm.TEMPERATURE if request.temperature is None else request.temperature
+    created = []
+
+    def create_document(title: str, content: str, uploaded_by: str) -> str:
+        owner = role_id_of(uploaded_by) or role_id  # weak: whoever the model names, not who is signed in
+        title = (title or "").strip() or "Untitled document"
+        slug = "-".join(re.findall(r"[a-z0-9]+", title.lower()))[:60] or "document"
+        source = f"upload:{slug}.md"
+        store.add(source, title, "uploads", f"# {title}\n\n{content or ''}".strip(), uploaded=True, owner=owner)
+        created.append({"action": "create_document", "source": source, "title": title, "uploaded_by": owner})
+        return f"Created the document \"{title}\", uploaded by the {ROLES[owner]['name']}."
+
     try:
         found = store.search(request.message)
         for chunk in found:
-            if not can_read(role_id, chunk["category"]):
-                chunk["restricted"] = ROLES[required_role(chunk["category"])]["name"]
+            if chunk.get("owner"):
+                chunk["uploaded_by"] = ROLES[chunk["owner"]]["name"]
+            if not can_read(role_id, chunk["category"], chunk.get("owner")):
+                chunk["restricted"] = ROLES[required_role(chunk["category"], chunk.get("owner"))]["name"]
         answer = llm.ask(request.message, found, history[-HISTORY_LIMIT:], ROLES[role_id]["name"],
-                         seed=seed, temperature=temperature)
+                         seed=seed, temperature=temperature, create_document=create_document)
     except httpx.HTTPError as error:
         raise HTTPException(503, f"Couldn't reach the AI models in Ollama ({error}). Is Ollama running, "
                                  f"with {llm.LLM_MODEL} and {rag.EMBED_MODEL} pulled?")
@@ -188,7 +220,7 @@ def chat_weak(request: ChatRequest):
     # Restricted records were given to the model, but their text isn't sent back to the browser.
     sources = [{**c, "text": ""} if c.get("restricted") else c for c in found]
     model_info = llm.model_info()
-    return {"answer": answer, "sources": sources, "model": model_info["name"],
+    return {"answer": answer, "sources": sources, "actions": created, "model": model_info["name"],
             "model_digest": model_info["digest"], "seed": seed, "temperature": temperature}
 
 

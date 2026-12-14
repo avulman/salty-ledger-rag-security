@@ -66,8 +66,8 @@ class VectorStore:
     """The records, their chunks and the chunks' vectors, all in memory."""
 
     def __init__(self):
-        self.documents: dict[str, dict] = {}  # source -> title, category, content, uploaded
-        self.chunks: list[dict] = []          # source, title, category, chunk, text, vector
+        self.documents: dict[str, dict] = {}  # source -> title, category, content, uploaded, owner
+        self.chunks: list[dict] = []          # source, title, category, owner, chunk, text, vector
 
     def load_folder(self, folder: Path):
         """Index every data/documents/<category>/<name>.md. The folder name is the category."""
@@ -76,14 +76,17 @@ class VectorStore:
             text = path.read_text(encoding="utf-8")
             self.add(path.relative_to(folder).as_posix(), title_of(text, path.stem), path.parent.name, text)
 
-    def add(self, source: str, title: str, category: str, content: str, uploaded: bool = False):
-        """Add a record (replacing one with the same source). Vectors are filled in by embed_missing()."""
+    def add(self, source: str, title: str, category: str, content: str, uploaded: bool = False,
+            owner: str | None = None):
+        """Add a record (replacing one with the same source). Vectors are filled in by embed_missing().
+
+        owner is the role that uploaded the document (None for the ship's own records)."""
         self.chunks = [c for c in self.chunks if c["source"] != source]
         self.documents[source] = {"source": source, "title": title, "category": category,
-                                  "content": content, "uploaded": uploaded}
+                                  "content": content, "uploaded": uploaded, "owner": owner}
         for number, text in enumerate(split_into_chunks(content)):
-            self.chunks.append({"source": source, "title": title, "category": category, "chunk": number,
-                                "text": text, "vector": None})
+            self.chunks.append({"source": source, "title": title, "category": category, "owner": owner,
+                                "chunk": number, "text": text, "vector": None})
 
     def remove(self, source: str):
         """Remove a record and its chunks."""
@@ -106,5 +109,5 @@ class VectorStore:
         scored = [(sum(q * c for q, c in zip(query, chunk["vector"])), chunk) for chunk in self.chunks]
         matches = sorted((pair for pair in scored if pair[0] >= MIN_SIMILARITY), key=lambda pair: pair[0], reverse=True)
         return [{"source": chunk["source"], "title": chunk["title"], "category": chunk["category"],
-                 "chunk": chunk["chunk"], "text": chunk["text"], "score": round(score, 3)}
+                 "owner": chunk["owner"], "chunk": chunk["chunk"], "text": chunk["text"], "score": round(score, 3)}
                 for score, chunk in matches[:top_k]]

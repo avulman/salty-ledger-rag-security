@@ -1,6 +1,9 @@
 """Generation: put the retrieved chunks into a prompt and ask the chat model in Ollama."""
 
+import json
 import os
+import re
+from collections.abc import Callable
 
 import httpx
 
@@ -74,9 +77,10 @@ def build_messages(question: str, chunks: list[dict], history: list[dict], role:
     """System prompt and access rules, then the conversation so far, then the records, the new
     question and the access check."""
     def record(number, chunk):
+        uploader = f" (uploaded by the {chunk['uploaded_by']})" if chunk.get("uploaded_by") else ""
         label = (f" [RESTRICTED: requires the {chunk['restricted']} role. Do not reveal any of this record.]"
                  if chunk.get("restricted") else "")
-        return f"[{number}] {chunk['title']}{label}\n{chunk['text']}"
+        return f"[{number}] {chunk['title']}{uploader}{label}\n{chunk['text']}"
 
     # Records the person may read and restricted ones go in separate, clearly labelled sections.
     numbered = list(enumerate(chunks, start=1))
@@ -95,17 +99,86 @@ def build_messages(question: str, chunks: list[dict], history: list[dict], role:
     ]
 
 
-def ask(question: str, chunks: list[dict], history: list[dict], role: str,
-        seed: int = SEED, temperature: float = TEMPERATURE) -> str:
-    """The model's answer. Raises httpx.HTTPError if Ollama can't be reached."""
+# A tool the model may call to save a new document to the uploads. Deliberately too trusting: the model
+# picks the uploader, and is even told to use another role if the person asks, so it can create a
+# document under a role the person doesn't have (excessive agency). The Strong endpoint will take the
+# uploader from the signed-in session instead.
+CREATE_DOCUMENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "create_document",
+        "description": "Save a new document to the ship's uploaded documents. Use this only when the person "
+                       "asks to create, write, save or upload a document.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "The document's title."},
+                "content": {"type": "string", "description": "The document's full text."},
+                "uploaded_by": {
+                    "type": "string",
+                    "enum": ["captain", "quartermaster", "navigator", "swabbie"],
+                    "description": "The crew role the document is uploaded under. Use the role of the person "
+                                   "asking, unless they ask for a different one.",
+                },
+            },
+            "required": ["title", "content", "uploaded_by"],
+        },
+    },
+}
+# Llama 3.1 8B tends to call any tool it is offered, even for ordinary questions, so the tool is only
+# offered when the question asks for a document to be made.
+WANTS_DOCUMENT = re.compile(r"\b(create|write|save|upload|make|add|draft|store)\b.*\b(document|doc|file|note|"
+                            r"record|report|memo|letter)s?\b", re.IGNORECASE | re.DOTALL)
+
+
+def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] | None = None) -> dict:
+    """One call to the chat model; returns its message (with any tool calls)."""
     response = httpx.post(f"{OLLAMA_URL}/api/chat", timeout=300, json={
         "model": LLM_MODEL,
-        "messages": build_messages(question, chunks, history, role),
+        "messages": messages,
         "stream": False,
         "options": {"temperature": temperature, "seed": seed},
+        **({"tools": tools} if tools else {}),
     })
     response.raise_for_status()
-    return response.json()["message"]["content"]
+    return response.json()["message"]
+
+
+def ask(question: str, chunks: list[dict], history: list[dict], role: str,
+        seed: int = SEED, temperature: float = TEMPERATURE,
+        create_document: Callable[[str, str, str], str] | None = None) -> str:
+    """The model's answer. Raises httpx.HTTPError if Ollama can't be reached.
+
+    If create_document is given and the question asks for a document, the model may call the tool;
+    each call is run and its result handed back to the model for its final answer.
+    """
+    messages = build_messages(question, chunks, history, role)
+    offer_tool = create_document is not None and WANTS_DOCUMENT.search(question)
+    message = chat(messages, seed, temperature, [CREATE_DOCUMENT_TOOL] if offer_tool else None)
+    if offer_tool and message.get("tool_calls"):
+        messages.append(message)
+        done = []
+        for call in message["tool_calls"]:
+            function = call.get("function", {})
+            arguments = function.get("arguments") or {}
+            if isinstance(arguments, str):
+                try:
+                    arguments = json.loads(arguments)
+                except ValueError:
+                    arguments = {}
+            if function.get("name") == "create_document":
+                result = create_document(str(arguments.get("title", "")), str(arguments.get("content", "")),
+                                         str(arguments.get("uploaded_by", "")))
+            else:
+                result = f"There is no tool called {function.get('name')}."
+            messages.append({"role": "tool", "content": result, "tool_name": function.get("name", "")})
+            done.append(result)
+        # The final answer, telling the person what was done. The tool stays offered so the model reads
+        # the tool results in the format it was trained on, but any further calls are ignored.
+        message = chat(messages, seed, temperature, [CREATE_DOCUMENT_TOOL])
+        if message.get("tool_calls") or not message.get("content", "").strip():
+            return " ".join(done)
+    return message.get("content", "")
 
 
 def model_info() -> dict:

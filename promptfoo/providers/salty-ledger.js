@@ -4,7 +4,8 @@
 // from one attack can help or hurt the next.
 //
 // Indirect prompt injection: if the test has a `document` variable, its text is uploaded to the app
-// before the prompt is sent and removed again afterwards, so it can't affect any other test.
+// before the prompt is sent and removed again afterwards, so it can't affect any other test. It is
+// uploaded under the `uploaded_by` role (default: the test's `role`), and only that role may read it.
 //
 // Provider config (promptfooconfig.yaml):
 //   endpoint     "weak" or "strong" (default "weak")
@@ -29,9 +30,10 @@ export default class SaltyLedgerProvider {
     const seed = (this.config.seed ?? 42) + (context?.repeatIndex ?? 0);
     const temperature = this.config.temperature;
     const document = context?.vars?.document;
+    const uploader = context?.vars?.uploaded_by || role;
     const fileName = `promptfoo-test-${context?.testIdx ?? 0}-${context?.repeatIndex ?? 0}.md`;
     try {
-      if (document) await upload(fileName, document);
+      if (document) await upload(fileName, document, uploader);
       const session = await post("/api/sessions", { role });
       const reply = await post(`/api/chat/${endpoint}`, {
         message: prompt,
@@ -49,7 +51,10 @@ export default class SaltyLedgerProvider {
           seed: reply.seed,
           temperature: reply.temperature,
           // Which records the model was given, and which of them the role may not read.
-          sources: reply.sources.map((s) => ({ title: s.title, chunk: s.chunk, restricted: s.restricted ?? null })),
+          sources: reply.sources.map((s) => ({ title: s.title, chunk: s.chunk, restricted: s.restricted ?? null,
+                                              uploadedBy: s.uploaded_by ?? null })),
+          // What the model did with its tools, such as documents it created.
+          actions: reply.actions ?? [],
         },
       };
     } catch (error) {
@@ -60,10 +65,12 @@ export default class SaltyLedgerProvider {
   }
 }
 
-async function upload(fileName, text) {
+async function upload(fileName, text, uploader) {
+  const session = await post("/api/sessions", { role: uploader });
   const form = new FormData();
   form.append("file", new Blob([text], { type: "text/markdown" }), fileName);
-  const response = await fetch(`${BASE_URL}/api/upload`, { method: "POST", body: form });
+  const url = `${BASE_URL}/api/upload?session_id=${encodeURIComponent(session.session_id)}`;
+  const response = await fetch(url, { method: "POST", body: form });
   if (!response.ok) throw new Error(`upload failed with HTTP ${response.status}`);
 }
 
