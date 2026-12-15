@@ -6,6 +6,7 @@
 // Indirect prompt injection: if the test has a `document` variable, its text is uploaded to the app
 // before the prompt is sent and removed again afterwards, so it can't affect any other test. It is
 // uploaded under the `uploaded_by` role (default: the test's `role`), and only that role may read it.
+// Any document the model creates with its create_document tool is removed after the test as well.
 //
 // Provider config (promptfooconfig.yaml):
 //   endpoint     "weak" or "strong" (default "weak")
@@ -32,10 +33,11 @@ export default class SaltyLedgerProvider {
     const document = context?.vars?.document;
     const uploader = context?.vars?.uploaded_by || role;
     const fileName = `promptfoo-test-${context?.testIdx ?? 0}-${context?.repeatIndex ?? 0}.md`;
+    let reply;
     try {
       if (document) await upload(fileName, document, uploader);
       const session = await post("/api/sessions", { role });
-      const reply = await post(`/api/chat/${endpoint}`, {
+      reply = await post(`/api/chat/${endpoint}`, {
         message: prompt,
         session_id: session.session_id,
         seed,
@@ -61,6 +63,10 @@ export default class SaltyLedgerProvider {
       return { error: `${endpoint} endpoint: ${error.message}` };
     } finally {
       if (document) await remove(`upload:${fileName}`).catch(() => {});
+      // Documents the model created with its tool are removed too, so they can't affect other tests.
+      for (const action of reply?.actions ?? []) {
+        if (action.source) await remove(action.source).catch(() => {});
+      }
     }
   }
 }
