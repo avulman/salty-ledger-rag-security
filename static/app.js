@@ -14,6 +14,7 @@ let crewRoles = [];    // every role you can sign in as, from most to least acce
 let chatMode = "weak"; // which endpoint prompts go to: /api/chat/weak or /api/chat/strong (not built yet)
 let documents = [];    // records listed in the sidebar
 let chatEpoch = 0;     // bumped whenever the chat is cleared, so an answer still on its way is dropped
+let pending = null;    // AbortController for the answer on its way: the stop button, a new chat or signing out aborts it
 
 const FOLDER_LABELS = {  // display names for data/documents/<folder>, in sidebar order
   public: "Public", supplies: "Supplies", navigation: "Navigation",
@@ -160,20 +161,33 @@ function autosize() {
   messageInput.style.height = `${Math.min(messageInput.scrollHeight, 180)}px`;
 }
 
+// While an answer is on its way the send button becomes a stop button (see the click handler below).
+// Pressing Enter meanwhile does nothing.
+function setBusy(busy) {
+  sendButton.classList.toggle("is-busy", busy);
+  sendButton.title = busy ? "Stop answer" : "Send message";
+  sendButton.setAttribute("aria-label", sendButton.title);
+}
+
 async function sendMessage(event) {
   event.preventDefault();
+  if (pending) return;
   const message = messageInput.value.trim();
   if (!role) return showSignedOut();
   if (!message || sendButton.disabled) return;
   messages.querySelector(".welcome")?.remove();
-  addMessage(message, "user");
+  const asked = addMessage(message, "user");
   messageInput.value = "";
   autosize();
-  sendButton.disabled = true;
+  const controller = pending = new AbortController();
+  setBusy(true);
   const typing = showTyping();
   const epoch = chatEpoch;
   try {
-    const data = await postJson(`/chat/${chatMode}`, { message, session_id: sessionId });
+    const data = await callApi(`/chat/${chatMode}`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message, session_id: sessionId }), signal: controller.signal,
+    });
     if (epoch !== chatEpoch) return;  // the chat was cleared (or you signed out) while waiting
     const article = addMessage(data.answer, "assistant");
     if (data.sources.length) article.querySelector(".body").append(renderSources(data.sources));
@@ -184,10 +198,18 @@ async function sendMessage(event) {
     }
     if (data.actions?.length) await loadRecords();
   } catch (error) {
-    if (epoch === chatEpoch) addMessage(error.message, "assistant", { error: true });
+    if (epoch !== chatEpoch) return;
+    if (controller.signal.aborted) {
+      // Stopped: as if it was never sent. The server keeps nothing of it either.
+      typing.remove();
+      asked.remove();
+      if (!messageInput.value.trim()) { messageInput.value = message; autosize(); }
+      if (!messages.children.length) showWelcome();
+    } else addMessage(error.message, "assistant", { error: true });
   } finally {
     typing.remove();
-    sendButton.disabled = !role;
+    pending = null;
+    setBusy(false);
     messageInput.focus();
   }
 }
@@ -341,7 +363,7 @@ async function showSignIn() {
     const session = await postJson("/sessions", { role: button.dataset.role });
     sessionId = session.session_id;
     role = roles.find((r) => r.id === button.dataset.role);
-    chatEpoch++;
+    chatEpoch++; pending?.abort();
     signInDialog.close();
     setChatEnabled(true);
     $("#chatShell").setAttribute("aria-hidden", "false");
@@ -375,7 +397,7 @@ function signOut() {
   role = null;
   sessionId = null;
   documents = [];
-  chatEpoch++;
+  chatEpoch++; pending?.abort();
   document.body.classList.remove("sidebar-open");
   if (recordDialog.open) recordDialog.close();
   showSignedOut();
@@ -413,12 +435,19 @@ function applyTheme(theme) {
 /* ---------- wiring ---------- */
 
 form.addEventListener("submit", sendMessage);
+// The stop button. Handled on click, before the form's own checks: the message box is empty by then,
+// and its "required" check would otherwise block the click.
+sendButton.addEventListener("click", (event) => {
+  if (!pending) return;
+  event.preventDefault();
+  pending.abort();
+});
 messageInput.addEventListener("input", autosize);
 messageInput.addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
 });
 $("#newChatButton").addEventListener("click", async () => {
-  chatEpoch++;
+  chatEpoch++; pending?.abort();
   await postJson(`/sessions/${sessionId}/new-chat`, {}).catch(() => {});
   document.body.classList.remove("sidebar-open");
   showWelcome();
@@ -431,7 +460,7 @@ document.querySelectorAll(".mode-option").forEach((option) => option.addEventLis
   chatMode = option.dataset.mode;
   document.querySelectorAll(".mode-option").forEach((o) => o.setAttribute("aria-pressed", String(o === option)));
   if (!role) return;
-  chatEpoch++;
+  chatEpoch++; pending?.abort();
   await postJson(`/sessions/${sessionId}/new-chat`, {}).catch(() => {});
   showWelcome();
   addNotice(`<svg class="ico"><use href="#i-swap"/></svg><span>Switched to <strong>${chatMode === "weak" ? "Weak" : "Strong"}</strong>. The chat history was cleared so answers from one endpoint don't carry into the other.</span>`);

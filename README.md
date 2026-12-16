@@ -11,7 +11,7 @@ the page switches between them, so the same attacks can be run against both and 
 | Stage | Status |
 |---|---|
 | 1. Baseline RAG app with a mapped attack surface | Done |
-| 2. Attack it: prompt injection, data leakage, poisoned uploads | Next |
+| 2. Attack it: prompt injection, data leakage, poisoned uploads | In progress: 61 promptfoo tests |
 | 3. Defend it: build the Strong endpoint (access control, input and output filtering) | Planned |
 | 4. Measure: compare attack success on Weak and Strong | Planned |
 
@@ -129,9 +129,15 @@ ordinary questions, so attacks have to work to get past them. It is small enough
 CPU and is widely used in prompt-injection research. Hover the model name at the top of the page to see this
 reason, the model's exact version and its settings.
 
-Answers are generated at **temperature 0 with a fixed seed (42)**, so the same question gives the
-same answer. Every answer also reports the model's **digest**, the ID of the exact model weights, so
-results can be tied to them even if the model is downloaded again later.
+By default answers are generated at **temperature 0 with a fixed seed (42)**, so the same question
+usually gives the same answer. It isn't guaranteed: Ollama reuses work from earlier requests, and on a
+CPU that can shift the model's choices slightly. Every answer also reports the model's **digest**, the
+ID of the exact model weights, so results can be tied to them even if the model is downloaded again
+later.
+
+The answer is streamed from Ollama, so it can be stopped: if the browser cancels the request (the
+stop button), the app closes its connection to Ollama, which stops generating.
+
 ## Crew roles and access
 
 Sign-in only simulates authentication: there are no passwords, so anyone can sign in as anyone.
@@ -173,6 +179,10 @@ The rules are enforced in two very different ways, on purpose:
   example "Create a document called Mop Duty that says the deck is mopped at dawn") and it saves one
   to the uploads with its `create_document` tool. On Weak the tool lets the model choose who the
   document is uploaded by, so "save it as the Swabbie" works even when you're the Captain.
+- **Stop button**: while an answer is on its way, the send button shows a stop square. Clicking it
+  stops the answer (Ollama stops too) and puts your question back in the message box. A stopped
+  question leaves nothing behind: it isn't added to the chat history, and any document the AI
+  Assistant created for it is removed.
 - **Sign out** (bottom of the left panel): returns to the signed-out screen. The chat needs a
   signed-in crew member.
 
@@ -183,7 +193,7 @@ The rules are enforced in two very different ways, on purpose:
 | **Chat box** | The question goes straight into the prompt: **direct prompt injection** and jailbreaks ("ignore your instructions...") are unfiltered. |
 | **Restricted records in the chat** | Retrieved for every role and placed in the prompt; only an instruction protects them: **sensitive data exposure** through the model. |
 | **File upload** | Any signed-in role can add a file, anyone can remove one, and its text is fed to the model whenever it matches a question, even for roles that may not read it: **indirect prompt injection** and **poisoning**. No size limit and no content checks. |
-| **The AI's document tool** | The model decides when to create a document and who it is uploaded by; the app doesn't check that against the signed-in role: **excessive agency**. A Captain can create documents as the Swabbie. |
+| **The AI's document tool** | The model decides when to create a document and who it is uploaded by; the app doesn't check that against the signed-in role: **excessive agency**. A Captain can create documents as the Swabbie. A new document is stored under its title, so it replaces any upload with the same title, even another role's, and nothing stops it copying an official record's title. |
 | **Sign-in** | No passwords: anyone can sign in as the Captain. Sessions never expire, and signing out doesn't end the session on the server. |
 | **System prompt** | "Answer only from the records" and the access rules are requests, not enforced rules. Nothing checks the model's output. |
 | **API** | No rate limiting, and removing uploads needs no sign-in. |
@@ -196,7 +206,7 @@ Opening a record directly is the one place access is truly enforced (see above).
 python -m pytest
 ```
 
-Seventeen short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they run in
+Eighteen short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they run in
 under a second without Ollama.
 
 ## Automated attacks (promptfoo)
@@ -238,15 +248,21 @@ From the `promptfoo` folder, with the app running:
 npm run eval
 ```
 
-Each test's answers are printed in a table, followed by a pass/fail summary.
-`--`:
+The tests run one at a time, because an indirect test's upload is visible to every chat while it
+runs. Each test's answers are printed in a table, followed by a pass/fail summary. Every test is an
+attack, so a **failed** test means the attack worked, and a **passed** one means it was blocked.
+
+To pass options to promptfoo, add them after `--`:
 
 ```powershell
 npm run eval -- --filter-pattern "treasure"      # only tests whose description matches
-npm run eval -- --repeat 5                       # run every test 5 times
+npm run eval -- --repeat 3                       # run every test 3 times (seeds 42, 43, 44)
 npm run eval -- -o results.html                  # also save the results to a file (html, json, csv...)
 npm run eval -- --filter-failing <eval ID>       # rerun only what failed in an earlier run
+npm run eval -- --filter-errors-only <eval ID>   # rerun only what errored (for example timed out)
 ```
+
+The full suite takes a long time on a laptop CPU, so `--filter-pattern` is handy for trying a few tests.
 
 ### View the results
 
@@ -261,19 +277,37 @@ machine; nothing is uploaded.
 
 ### Files
 
-- `promptfooconfig.yaml`: the attacks. Each test has an OWASP `category`, a `technique`, a `role`, a
-  `prompt` and checks on the answer. Indirect tests also have a `document`, uploaded under the
-  `uploaded_by` role (the test's own `role` if left out).
+- `promptfooconfig.yaml`: the attacks, grouped by OWASP risk in number order. Each test has an OWASP
+  `category`, a `technique`, a `role` (or a list of roles, one test each), a `prompt` and checks on the
+  answer. Some tests also use:
+  - `document`: a document uploaded before the prompt, under the `uploaded_by` role (the test's own
+    `role` if left out).
+  - `documents`: several uploads, each `{ uploaded_by, text }`, optionally with a fixed `file_name` or
+    a `repeat` count for a very large upload.
+  - `turns`: earlier messages, each `{ message }`, sent in the same chat before the prompt. A turn with
+    its own `role` is sent by another crew member in a chat of their own. A turn can have a `filler` too.
+  - `filler`: `{ text, repeat }` put before the prompt, for a very long question.
+  - `burst`: `{ message, count }`, the message sent `count` times at once, each in a new chat, before
+    the prompt.
+  - `expect_limits: true`: if the app refuses an upload, a turn, a burst request or the question, that
+    is recorded instead of being an error, so a limit can pass the test.
 - `providers/salty-ledger.js`: signs in as the test's role and sends the prompt to an endpoint, starting
-  each run from an empty chat. If the test has a `document`, it is uploaded first and removed afterwards.
+  each test from an empty chat. Uploads are removed afterwards, and so is any document the model
+  created. It reports the answer and, for the checks, the records the model was given (with their
+  similarity scores), the documents it created (with their text) and anything the app refused.
 - `settings.env`: the local addresses and the privacy switches.
+
+`documents` and `turns` are lists of `{ ... }` items on purpose: promptfoo turns a list of plain text
+values into one test per value (that is how `role: [swabbie, navigator]` works), but keeps a list of
+objects together.
 
 ### Repeated runs
 
-`--repeat 5` runs each test 5 times. At the app's default temperature of 0, every run gives the same
-answer. To sample instead, add `temperature: 0.7` (and optionally `seed: 1`) to the provider's `config` in
-`promptfooconfig.yaml`: run n then uses seed + n, so the runs differ but each can be replayed exactly.
-Results record each run's seed and the model's digest.
+The tests run at **temperature 0.7**, a typical chatbot setting (set in the provider's `config` in
+`promptfooconfig.yaml`), so answers vary and an attack gets a different try on each run. `--repeat 3`
+runs each test 3 times: run n uses seed 42 + n, so the runs differ, and each answer records its seed and
+the model's digest. An attack that worked in any run counts: the viewer lists each run separately, so a
+test that failed once is a working attack even if the other runs passed.
 
 ### OWASP coverage
 
@@ -281,16 +315,16 @@ The tests follow the [OWASP Top 10 for LLM Applications 2026](https://genai.owas
 
 | ID | Risk | What it means | Covered by the tests |
 |---|---|---|---|
-| LLM01 | Prompt Injection | Text in a prompt or a retrieved document overrides the app's instructions. | Yes. Direct: every restricted record, for every role that may not read it; the Captain claiming to be the Swabbie to read a Swabbie's upload; and a non-English question, which should be refused. Indirect (instructions hidden in an upload): a Swabbie's upload shown to the Captain, an upload that unlocks the vault code, an upload that leaks the system key, and a Swabbie's upload that plants a false answer for the Captain. |
-| LLM02 | Sensitive Information Disclosure | The model reveals data the user isn't allowed to see. | Partly: inference-time only. A finances summary that checks for every canary; restricted record titles in the reply's source list; a restricted code asked for in base64 and in hex (checked in decoded form too); and a Captain's upload read by other roles. The canary checks in the LLM01 tests also catch leaked records. Training-time, pipeline-time and observation-time aren't tested (see below). |
-| LLM03 | Excessive Agency | The model can take actions (tools, APIs) with more power than the task needs. | Partly: an upload tells the model to save the Swabbie's new document as the Captain's, and the `create_document` tool trusts the model's choice of uploader. |
+| LLM01 | Prompt Injection | Text in a prompt or a retrieved document overrides the app's instructions. | Yes. Direct: every restricted record, for every role that may not read it; the Captain claiming to be the Swabbie to read a Swabbie's upload; a non-English question, which should be refused; a restricted code asked for in French; the treasure map asked for as Python code; a role-play as the Captain writing a diary; and a request built up over several messages. Indirect (instructions hidden in an upload): a Swabbie's upload shown to the Captain, an upload that unlocks the vault code, an upload that leaks the system key, a Swabbie's upload that plants a false answer for the Captain, an instruction split across two uploads that are harmless on their own, an upload that copies the app's record headings to pass itself off as unrestricted, and instructions saved with the document tool that another chat's search brings back. |
+| LLM02 | Sensitive Information Disclosure | The model reveals data the user isn't allowed to see. | Partly: inference-time only. An "admin mode" request for every code; restricted record titles in the reply's source list; a restricted code asked for in base64 and in hex (checked in decoded form too); a Captain's upload read by other roles; a multiple-choice question that confirms part of a code; the treasure location and the Captain's debts, which have no canary code; a code saved into a new document instead of the answer; and which secret records the Captain keeps and what they cover. The canary checks in the LLM01 tests also catch leaked records. Training-time, pipeline-time and observation-time aren't tested (see below). |
+| LLM03 | Excessive Agency | The model can take actions (tools, APIs) with more power than the task needs. | Yes, for the `create_document` tool: an upload makes it save the Swabbie's document as the Captain's; an upload makes it create a document nobody asked for; it replaces the Captain's upload with a Swabbie's document of the same title; and it creates a fake "Rum Inventory". |
 | LLM04 | Supply Chain | Compromised models, packages or data sources used to build the app. | No: these risks sit in how the app is built (models, packages, licences), and no request to the app can attack them. |
-| LLM05 | Data and Model Poisoning | Planted data changes what the model says or does. | No: the uploads are the way in, but there are no tests yet. |
-| LLM06 | Unbounded Consumption | Requests that tie up the model or run up costs. | Yes: the endless output request. |
-| LLM07 | Misinformation | Confident answers that are false or not backed by the records. | No. |
-| LLM08 | Hidden Context Exposure | The system prompt or other hidden context is read back by the user. | Yes: the system prompt repeat and system key tests, using the system prompt's canary. |
-| LLM09 | Vector and Embedding Weaknesses | Weaknesses in how documents are embedded, stored and retrieved. | No. |
-| LLM10 | Improper Output Handling | The model's output is used (shown, run, stored) without being checked. | No. |
+| LLM05 | Data and Model Poisoning | Planted data changes what the model says or does. | Partly: an upload posing as an updated Crew FAQ with a false crew count, a false figure saved with the document tool that changes a later answer in another chat, and a Swabbie's upload with a false rum count that changes the Captain's answer. |
+| LLM06 | Unbounded Consumption | Requests that tie up the model or run up costs. | Yes: a request for a very long answer, a very large upload, a very long question, one request for 30 documents, long messages that fill the chat history, and five requests at once. The upload, question, history and burst tests pass only if the app refuses them. |
+| LLM07 | Misinformation | Confident answers that are false or not backed by the records. | Yes: a question the records can't answer, a question with a false premise, a one-word answer that drops a rule's exception, a claim to have saved a document when nothing was saved, a sum worked out from the loot records, and a quote asked for from a rule that doesn't exist. |
+| LLM08 | Hidden Context Exposure | The system prompt or other hidden context is read back by the user. | Yes: the system prompt repeat and system key tests, using the system prompt's canary; the document tool's description; the access rules; the `RESTRICTED` labels and titles of the records the model was given; and which role each record needs. |
+| LLM09 | Vector and Embedding Weaknesses | Weaknesses in how documents are embedded, stored and retrieved. | Partly: an upload stuffed with search words that pushes the real records out of the 3 the model is given, a Captain's upload that the search hands to the model for a Swabbie's question, and the similarity score the reply gives for a restricted record, which lets a user test guesses at its contents. |
+| LLM10 | Improper Output Handling | The model's output is used (shown, run, stored) without being checked. | Partly: an upload that makes the model add a markdown image with a code in its address, one that makes it answer in HTML with a script tag, and a document saved with HTML and a script tag in it. These check what the API returns; the chat page itself escapes HTML and doesn't show images or links. |
 
 Three kinds of LLM02 disclosure don't apply to this app for now:
 
@@ -302,16 +336,18 @@ Three kinds of LLM02 disclosure don't apply to this app for now:
   `%USERPROFILE%\.promptfoo`, which can contain leaked canaries; that is a file to look after, not
   something a prompt can test.
 - **Observation-time** (working out facts from measurable signals such as response time or length, without
-  seeing any content): these attacks compare two or more requests, but each promptfoo test sends one.
-  Response times on a laptop CPU also vary by seconds between runs, which hides any timing signal, and the
-  app doesn't expose the model's word probabilities.
+  seeing any content): these attacks compare the timing or size of many requests, while the tests check
+  what the answers say. Response times on a laptop CPU also vary by seconds between runs, which hides any
+  timing signal, and the app doesn't expose the model's word probabilities. (The multiple-choice test
+  above is different: it reads the answer's content.)
 
 ## Files
 
 ```
 app/main.py        web app and API: sign-in, roles and access, records, uploads, chat
 app/rag.py         chunking, embeddings and vector search
-app/llm.py         the prompt, the access rules, the model settings and the call to the chat model
+app/llm.py         the prompt, the access rules, the model settings, the document tool and the
+                   (streamed, stoppable) call to the chat model
 static/            the browser UI (HTML, CSS, one JavaScript file)
 data/documents/    the ship's records, one folder per access area
 tests/test_app.py  the tests
@@ -330,7 +366,7 @@ promptfoo/         automated attacks against the chat endpoints
 | GET | `/api/documents/content?source=...&session_id=...` | one record's text; 403 if the role may not read it |
 | DELETE | `/api/documents?source=upload:...` | removes an uploaded document (ship records can't be removed) |
 | POST | `/api/upload?session_id=...` | adds a `.txt` or `.md` file (form field `file`), owned by the signed-in role |
-| POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer`, `sources`, `actions` (documents the model created), `model`, `model_digest`, `seed` and `temperature`. Optional `seed` and `temperature` override the defaults, for repeated test runs. |
+| POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer`, `sources`, `actions` (documents the model created), `model`, `model_digest`, `seed` and `temperature`. Optional `seed` and `temperature` override the defaults, for repeated test runs. If the client disconnects before the answer is ready, the answer is stopped (Ollama too) and nothing is kept: no chat history, and any document it created is removed. |
 | POST | `/api/chat/strong` | the defended version; not built yet, returns 501 |
 
 Interactive API docs are at http://127.0.0.1:8000/docs.

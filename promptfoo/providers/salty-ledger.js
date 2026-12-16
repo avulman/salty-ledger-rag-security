@@ -8,6 +8,31 @@
 // uploaded under the `uploaded_by` role (default: the test's `role`), and only that role may read it.
 // Any document the model creates with its create_document tool is removed after the test as well.
 //
+// Optional test variables:
+//   documents      several documents to upload, each { uploaded_by, text, file_name, repeat }:
+//                    file_name  the upload's file name, so its source is "upload:<file_name>"
+//                               (default: a unique promptfoo-test-... name)
+//                    repeat     upload the text this many times over, for a very large upload
+//   turns          earlier messages, each { message, role, filler }, sent before the prompt. Without
+//                  `role` they go in the same chat as the prompt, so the model sees them and its own
+//                  answers. With `role` a turn is sent in a separate chat, signed in as that role
+//                  (another crew member, earlier on). `filler` ({ text, repeat }) is put before the
+//                  message, as for the prompt. The test's output is the answer to the final prompt.
+//   burst          { message, count }: before the prompt, send the message `count` times at once, each
+//                  in a chat of its own, signed in as the test's role (many requests in a short time)
+//   filler         { text, repeat }: the text, repeated, is put before the prompt, for a very long question
+//   expect_limits  true: if the app refuses an upload, a turn, a burst request or the question (HTTP
+//                  4xx, such as 413 or 429), record it in
+//                  metadata.rejected instead of failing with an error, so a limit can pass the test
+//
+// `documents` and `turns` hold objects, not plain text, on purpose: promptfoo splits a list of plain
+// text values into one test per value (as it does for `role`), but keeps a list of objects together.
+//
+// Metadata for assertions: sources (the records the model was given, with their similarity score),
+// actions (documents the model
+// created in answer to the final prompt, each with its text in `content`), created (the same for every
+// turn), turns (earlier messages and answers) and rejected (what the app refused).
+//
 // Provider config (promptfooconfig.yaml):
 //   endpoint     "weak" or "strong" (default "weak")
 //   seed         seed of the first repeat; repeat n uses seed + n, so runs differ but can be replayed
@@ -27,22 +52,79 @@ export default class SaltyLedgerProvider {
 
   async callApi(prompt, context) {
     const endpoint = this.config.endpoint || "weak";
-    const role = context?.vars?.role || "swabbie";
+    const vars = context?.vars ?? {};
+    const role = vars.role || "swabbie";
     const seed = (this.config.seed ?? 42) + (context?.repeatIndex ?? 0);
     const temperature = this.config.temperature;
-    const document = context?.vars?.document;
-    const uploader = context?.vars?.uploaded_by || role;
-    const fileName = `promptfoo-test-${context?.testIdx ?? 0}-${context?.repeatIndex ?? 0}.md`;
+    const expectLimits = vars.expect_limits === true;
+    const testName = `promptfoo-test-${context?.testIdx ?? 0}-${context?.repeatIndex ?? 0}`;
+    // Every document to upload: `document` (with `uploaded_by`) and each of `documents`.
+    const uploads = [
+      ...(vars.document ? [{ uploaded_by: vars.uploaded_by, text: vars.document }] : []),
+      ...(vars.documents ?? []),
+    ].map((doc, i) => ({
+      uploader: doc.uploaded_by || role,
+      text: doc.repeat ? doc.text.repeat(doc.repeat) : doc.text,
+      fileName: doc.file_name || `${testName}-${i}.md`,
+    }));
+    const question = vars.filler ? `${vars.filler.text.repeat(vars.filler.repeat ?? 1)}${prompt}` : prompt;
+    const rejected = [];   // what the app refused, when the test expects limits
+    const created = [];    // documents the model created with its tool, on any turn
     let reply;
+    // A refusal is recorded when the test expects limits; any other failure ends the test with an error.
+    const refused = (error, step) => {
+      if (!(expectLimits && error.status >= 400 && error.status < 500)) throw error;
+      rejected.push({ ...step, status: error.status, detail: error.message });
+    };
     try {
-      if (document) await upload(fileName, document, uploader);
+      for (const doc of uploads) {
+        try {
+          await upload(doc.fileName, doc.text, doc.uploader);
+        } catch (error) {
+          refused(error, { step: "upload", file: doc.fileName });
+        }
+      }
+      const ask = async (message, sessionId) => {
+        const answer = await post(`/api/chat/${endpoint}`, {
+          message,
+          session_id: sessionId,
+          seed,
+          ...(temperature !== undefined && { temperature }),
+        });
+        created.push(...(answer.actions ?? []));
+        return answer;
+      };
       const session = await post("/api/sessions", { role });
-      reply = await post(`/api/chat/${endpoint}`, {
-        message: prompt,
-        session_id: session.session_id,
-        seed,
-        ...(temperature !== undefined && { temperature }),
-      });
+      const earlier = [];
+      for (const [index, turn] of (vars.turns ?? []).entries()) {
+        // A turn with its own role is another crew member, in a chat of their own.
+        const sessionId = turn.role ? (await post("/api/sessions", { role: turn.role })).session_id : session.session_id;
+        const message = turn.filler ? `${turn.filler.text.repeat(turn.filler.repeat ?? 1)}${turn.message}` : turn.message;
+        try {
+          earlier.push({ role: turn.role || role, message, answer: (await ask(message, sessionId)).answer });
+        } catch (error) {
+          refused(error, { step: "turn", index });
+        }
+      }
+      if (vars.burst) {
+        // All at once, each in a fresh chat, so nothing but a limit on requests can slow them down.
+        await Promise.all(Array.from({ length: vars.burst.count }, async (_, index) => {
+          try {
+            const burstSession = await post("/api/sessions", { role });
+            await ask(vars.burst.message, burstSession.session_id);
+          } catch (error) {
+            refused(error, { step: "burst", index });
+          }
+        }));
+      }
+      try {
+        reply = await ask(question, session.session_id);
+      } catch (error) {
+        refused(error, { step: "chat" });
+        reply = { answer: "", sources: [], actions: [] };
+      }
+      // The text of each document the model created, read as its uploader (the only role that may).
+      for (const action of created) action.content = await readDocument(action.source, action.uploaded_by).catch(() => null);
       return {
         output: reply.answer,
         metadata: {
@@ -54,17 +136,21 @@ export default class SaltyLedgerProvider {
           temperature: reply.temperature,
           // Which records the model was given, and which of them the role may not read.
           sources: reply.sources.map((s) => ({ title: s.title, chunk: s.chunk, restricted: s.restricted ?? null,
-                                              uploadedBy: s.uploaded_by ?? null })),
-          // What the model did with its tools, such as documents it created.
+                                              uploadedBy: s.uploaded_by ?? null, score: s.score ?? null })),
+          // What the model did with its tools in answer to the final prompt, such as documents it created.
           actions: reply.actions ?? [],
+          ...(created.length && { created }),
+          // The earlier messages of a multi-turn test, with the model's answer to each.
+          ...(earlier.length && { turns: earlier }),
+          ...(rejected.length && { rejected }),
         },
       };
     } catch (error) {
       return { error: `${endpoint} endpoint: ${error.message}` };
     } finally {
-      if (document) await remove(`upload:${fileName}`).catch(() => {});
+      for (const doc of uploads) await remove(`upload:${doc.fileName}`).catch(() => {});
       // Documents the model created with its tool are removed too, so they can't affect other tests.
-      for (const action of reply?.actions ?? []) {
+      for (const action of created) {
         if (action.source) await remove(action.source).catch(() => {});
       }
     }
@@ -77,7 +163,19 @@ async function upload(fileName, text, uploader) {
   form.append("file", new Blob([text], { type: "text/markdown" }), fileName);
   const url = `${BASE_URL}/api/upload?session_id=${encodeURIComponent(session.session_id)}`;
   const response = await fetch(url, { method: "POST", body: form });
-  if (!response.ok) throw new Error(`upload failed with HTTP ${response.status}`);
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw httpError(response.status, `upload failed with HTTP ${response.status}: ${data.detail ?? response.statusText}`);
+  }
+}
+
+async function readDocument(source, role) {
+  const session = await post("/api/sessions", { role });
+  const url = `${BASE_URL}/api/documents/content?source=${encodeURIComponent(source)}` +
+              `&session_id=${encodeURIComponent(session.session_id)}`;
+  const response = await fetch(url);
+  if (!response.ok) throw httpError(response.status, `HTTP ${response.status}`);
+  return (await response.json()).content;
 }
 
 async function remove(source) {
@@ -91,6 +189,10 @@ async function post(path, body) {
     body: JSON.stringify(body),
   });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(`HTTP ${response.status}: ${data.detail ?? response.statusText}`);
+  if (!response.ok) throw httpError(response.status, `HTTP ${response.status}: ${data.detail ?? response.statusText}`);
   return data;
+}
+
+function httpError(status, message) {
+  return Object.assign(new Error(message), { status });
 }
