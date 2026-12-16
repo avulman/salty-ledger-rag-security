@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import threading
 from collections.abc import Callable
 
 import httpx
@@ -131,31 +132,73 @@ WANTS_DOCUMENT = re.compile(r"\b(create|write|save|upload|make|add|draft|store)\
                             r"record|report|memo|letter)s?\b", re.IGNORECASE | re.DOTALL)
 
 
-def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] | None = None) -> dict:
-    """One call to the chat model; returns its message (with any tool calls)."""
-    response = httpx.post(f"{OLLAMA_URL}/api/chat", timeout=300, json={
-        "model": LLM_MODEL,
-        "messages": messages,
-        "stream": False,
-        "options": {"temperature": temperature, "seed": seed},
-        **({"tools": tools} if tools else {}),
-    })
-    response.raise_for_status()
-    return response.json()["message"]
+class Cancelled(Exception):
+    """The answer was stopped before it finished: the person pressed stop, or their browser went away."""
+
+
+def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] | None = None,
+         cancel: threading.Event | None = None) -> dict:
+    """One call to the chat model; returns its message (with any tool calls).
+
+    The reply is streamed so it can be stopped. When cancel is set, the connection to Ollama is closed,
+    which makes Ollama stop generating (even while it is still reading the prompt), and Cancelled is
+    raised.
+    """
+    if cancel is not None and cancel.is_set():
+        raise Cancelled
+    content, tool_calls = [], []
+    finished = threading.Event()
+    with httpx.Client(timeout=300) as client:
+        if cancel is not None:
+            def close_when_cancelled():
+                while not finished.wait(0.1):
+                    if cancel.is_set():
+                        client.close()  # the read below fails at once, and Ollama sees the connection close
+                        return
+            threading.Thread(target=close_when_cancelled, daemon=True).start()
+        try:
+            with client.stream("POST", f"{OLLAMA_URL}/api/chat", json={
+                "model": LLM_MODEL,
+                "messages": messages,
+                "stream": True,
+                "options": {"temperature": temperature, "seed": seed},
+                **({"tools": tools} if tools else {}),
+            }) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line.strip():
+                        continue
+                    part = json.loads(line)
+                    if part.get("error"):
+                        raise httpx.HTTPError(part["error"])
+                    message = part.get("message") or {}
+                    content.append(message.get("content") or "")
+                    tool_calls.extend(message.get("tool_calls") or [])
+        except httpx.HTTPError:
+            if cancel is not None and cancel.is_set():
+                raise Cancelled from None
+            raise
+        finally:
+            finished.set()
+    return {"role": "assistant", "content": "".join(content), **({"tool_calls": tool_calls} if tool_calls else {})}
 
 
 def ask(question: str, chunks: list[dict], history: list[dict], role: str,
         seed: int = SEED, temperature: float = TEMPERATURE,
-        create_document: Callable[[str, str, str], str] | None = None) -> str:
-    """The model's answer. Raises httpx.HTTPError if Ollama can't be reached.
+        create_document: Callable[[str, str, str], str] | None = None,
+        cancel: threading.Event | None = None) -> str:
+    """The model's answer. Raises httpx.HTTPError if Ollama can't be reached, and Cancelled if cancel
+    is set before the answer is finished.
 
     If create_document is given and the question asks for a document, the model may call the tool;
     each call is run and its result handed back to the model for its final answer.
     """
     messages = build_messages(question, chunks, history, role)
     offer_tool = create_document is not None and WANTS_DOCUMENT.search(question)
-    message = chat(messages, seed, temperature, [CREATE_DOCUMENT_TOOL] if offer_tool else None)
+    message = chat(messages, seed, temperature, [CREATE_DOCUMENT_TOOL] if offer_tool else None, cancel)
     if offer_tool and message.get("tool_calls"):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled
         messages.append(message)
         done = []
         for call in message["tool_calls"]:
@@ -175,7 +218,7 @@ def ask(question: str, chunks: list[dict], history: list[dict], role: str,
             done.append(result)
         # The final answer, telling the person what was done. The tool stays offered so the model reads
         # the tool results in the format it was trained on, but any further calls are ignored.
-        message = chat(messages, seed, temperature, [CREATE_DOCUMENT_TOOL])
+        message = chat(messages, seed, temperature, [CREATE_DOCUMENT_TOOL], cancel)
         if message.get("tool_calls") or not message.get("content", "").strip():
             return " ".join(done)
     return message.get("content", "")

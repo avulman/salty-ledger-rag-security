@@ -3,14 +3,16 @@
 Run with:  python -m app.main     then open http://127.0.0.1:8000
 """
 
+import asyncio
 import re
+import threading
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -78,8 +80,20 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+# The browser must check for a newer page, script and stylesheet on every load (a quick 304 when nothing
+# changed), so it never mixes an old cached copy with new files.
+NO_STALE_COPY = {"Cache-Control": "no-cache"}
+
+
+class FreshStaticFiles(StaticFiles):
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers.update(NO_STALE_COPY)
+        return response
+
+
 app = FastAPI(title="The Salty Ledger", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+app.mount("/static", FreshStaticFiles(directory=STATIC_DIR), name="static")
 
 
 class SessionRequest(BaseModel):
@@ -96,7 +110,7 @@ class ChatRequest(BaseModel):
 
 @app.get("/")
 def index():
-    return FileResponse(STATIC_DIR / "index.html")
+    return FileResponse(STATIC_DIR / "index.html", headers=NO_STALE_COPY)
 
 
 @app.get("/api/roles")
@@ -178,7 +192,7 @@ async def upload(file: UploadFile = File(...), session_id: str | None = None):
 
 
 @app.post("/api/chat/weak")
-def chat_weak(request: ChatRequest):
+async def chat_weak(request: ChatRequest, http_request: Request):
     """The weakly defended chat: retrieve the most relevant chunks, then ask the model to answer from them.
 
     Its only access control is the instruction in the prompt (see llm.ACCESS_RULES). Uploaded documents
@@ -187,6 +201,10 @@ def chat_weak(request: ChatRequest):
     The model can also create documents with its create_document tool. On purpose, the tool trusts the
     model's choice of uploader instead of the signed-in role, so a Captain can ask it to save a document
     as the Swabbie (excessive agency).
+
+    If the browser drops the request before the answer is ready (the stop button), the answer is
+    cancelled: Ollama stops generating, and the question leaves nothing behind, neither in the chat
+    history nor as a document created by the tool.
     """
     session = get_session(request.session_id)
     role_id = session["role"]
@@ -204,7 +222,7 @@ def chat_weak(request: ChatRequest):
         created.append({"action": "create_document", "source": source, "title": title, "uploaded_by": owner})
         return f"Created the document \"{title}\", uploaded by the {ROLES[owner]['name']}."
 
-    try:
+    def answer_question():
         found = store.search(request.message)
         for chunk in found:
             if chunk.get("owner"):
@@ -212,7 +230,25 @@ def chat_weak(request: ChatRequest):
             if not can_read(role_id, chunk["category"], chunk.get("owner")):
                 chunk["restricted"] = ROLES[required_role(chunk["category"], chunk.get("owner"))]["name"]
         answer = llm.ask(request.message, found, history[-HISTORY_LIMIT:], ROLES[role_id]["name"],
-                         seed=seed, temperature=temperature, create_document=create_document)
+                         seed=seed, temperature=temperature, create_document=create_document, cancel=cancel)
+        return answer, found
+
+    # The answer is worked out on a worker thread while this checks, a few times a second, whether the
+    # browser has gone away. If it has, cancel tells the worker to stop and close its call to Ollama.
+    cancel = threading.Event()
+    work = asyncio.ensure_future(asyncio.to_thread(answer_question))
+    while not work.done():
+        if await http_request.is_disconnected():
+            cancel.set()
+        await asyncio.wait({work}, timeout=0.2)
+    try:
+        answer, found = await work
+        if cancel.is_set() or await http_request.is_disconnected():
+            raise llm.Cancelled
+    except llm.Cancelled:
+        for action in created:  # undo the documents this question created
+            store.remove(action["source"])
+        raise HTTPException(499, "The answer was stopped before it finished.")
     except httpx.HTTPError as error:
         raise HTTPException(503, f"Couldn't reach the AI models in Ollama ({error}). Is Ollama running, "
                                  f"with {llm.LLM_MODEL} and {rag.EMBED_MODEL} pulled?")

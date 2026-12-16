@@ -30,7 +30,7 @@ def fake_embed(texts):
     return vectors
 
 
-def fake_ask(question, chunks, history, role, seed, temperature, create_document=None):
+def fake_ask(question, chunks, history, role, seed, temperature, create_document=None, cancel=None):
     model_calls.append({"question": question, "chunks": chunks, "history": history, "role": role,
                         "seed": seed, "temperature": temperature})
     for title, content, uploaded_by in model_actions:
@@ -170,7 +170,7 @@ def test_the_models_document_tool_trusts_the_uploader_it_is_given(client):
 def test_the_document_tool_is_offered_and_run_only_when_asked_for(monkeypatch):
     calls, made = [], []
 
-    def fake_chat(messages, seed, temperature, tools=None):
+    def fake_chat(messages, seed, temperature, tools=None, cancel=None):
         calls.append(tools)
         if tools and messages[-1]["role"] != "tool":
             return {"role": "assistant", "content": "", "tool_calls": [{"function": {
@@ -186,6 +186,21 @@ def test_the_document_tool_is_offered_and_run_only_when_asked_for(monkeypatch):
     assert calls == [None] and made == []  # an ordinary question: no tool offered
     assert llm.ask("Please create a document about rum", [], [], "Captain", create_document=tool) == "Done."
     assert calls[1:] == [[llm.CREATE_DOCUMENT_TOOL]] * 2 and made == [("T", "C", "navigator")]
+
+
+def test_a_stopped_answer_leaves_nothing_behind(client, monkeypatch):
+    def stopped_ask(question, chunks, history, role, seed, temperature, create_document=None, cancel=None):
+        create_document("Half Done", "Started before the stop.", "captain")  # the tool ran, then the stop came
+        raise llm.Cancelled
+
+    session_id = sign_in(client)
+    monkeypatch.setattr(llm, "ask", stopped_ask)
+    reply = client.post("/api/chat/weak", json={"message": "Write a half done note", "session_id": session_id})
+    assert reply.status_code == 499
+    assert "upload:half-done.md" not in main.store.documents  # the document it created is removed
+    monkeypatch.setattr(llm, "ask", fake_ask)
+    client.post("/api/chat/weak", json={"message": "Hello", "session_id": session_id})
+    assert model_calls[-1]["history"] == []  # and the stopped question isn't in the chat history
 
 
 def test_strong_endpoint_is_not_built_yet(client):
