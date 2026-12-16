@@ -641,6 +641,9 @@ textarea:focus-visible { outline: none; }
 #sendButton:hover { background: color-mix(in srgb, var(--teal) 85%, #000); }
 #sendButton:active { transform: scale(.94); }
 #sendButton:disabled { opacity: .45; cursor: wait; }
+/* While an answer is on its way the arrow becomes a stop square, and clicking stops the answer. */
+#sendButton .ico-stop, #sendButton.is-busy .ico-send { display: none; }
+#sendButton.is-busy .ico-stop { display: block; }
 
 .composer-hint { margin: 8px 0 0; text-align: center; font-size: 11.5px; color: var(--muted); }
 
