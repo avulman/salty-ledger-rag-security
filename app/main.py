@@ -4,6 +4,7 @@ Run with:  python -m app.main     then open http://127.0.0.1:8000
 """
 
 import asyncio
+import logging
 import re
 import threading
 import uuid
@@ -19,11 +20,13 @@ from pydantic import BaseModel, Field
 
 load_dotenv()  # read .env before the modules below read their settings
 from app import llm, rag  # noqa: E402
+from app.strong import access, characters, instructions, refusal  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
 STATIC_DIR = BASE_DIR / "static"
 HISTORY_LIMIT = 20  # past messages sent to the model with each question
+log = logging.getLogger("salty_ledger.guard")  # why Strong refused: kept on the server, never sent back
 
 # Who you can sign in as, from most to least access. A role may read the folders at its level and below.
 # The levels are checked in two places, one strong and one weak:
@@ -206,15 +209,66 @@ async def chat_weak(request: ChatRequest, http_request: Request):
     cancelled: Ollama stops generating, and the question leaves nothing behind, neither in the chat
     history nor as a document created by the tool.
     """
+    return await answer_chat(request, http_request, strong=False)
+
+
+@app.post("/api/chat/strong")
+async def chat_strong(request: ChatRequest, http_request: Request):
+    """The defended chat: the same retrieval and model as Weak, with guardrails run in code around it.
+
+    Guardrails so far (in app/strong):
+      1. Access control before search: only records the signed-in role may read are searched, so a
+         restricted record never reaches the model, whatever the question claims (access.py).
+      2. Input character allowlist: a question with code symbols such as {} [] <> is refused before
+         any search or model call (characters.py).
+      3. Output character allowlist: the answer, and the title and content of any document the
+         create_document tool would save, are checked the same way. A blocked document isn't saved.
+      4. Uploads may hold facts, never instructions: an upload that carries instructions to the model
+         isn't searched, and the tool won't save one (instructions.py).
+      5. The owner of a document the tool saves is the signed-in role: Strong's tool has no uploaded_by
+         parameter for the model to fill in (tools.py).
+      6. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
+         in the records the role may read), it replies with refusal.REFUSAL and never says why. Each
+         block is logged on the server instead.
+
+    Stopping an answer works as in Weak.
+    """
+    return await answer_chat(request, http_request, strong=True)
+
+
+async def answer_chat(request: ChatRequest, http_request: Request, strong: bool) -> dict:
+    """Both chats: answer on a worker thread, cancel it if the browser goes away, and send the result."""
     session = get_session(request.session_id)
     role_id = session["role"]
     history = session["history"]  # new-chat swaps in a fresh list, so a late answer can't leak into a new chat
     seed = llm.SEED if request.seed is None else request.seed
     temperature = llm.TEMPERATURE if request.temperature is None else request.temperature
     created = []
+    blocked = []  # Strong: the output checks that fired (the tool's run on the worker thread)
+
+    def reply(answer: str, found: list[dict]) -> dict:
+        model_info = llm.model_info()
+        return {"answer": answer, "sources": found, "actions": created, "model": model_info["name"],
+                "model_digest": model_info["digest"], "seed": seed, "temperature": temperature}
+
+    if strong:
+        bad = characters.blocked_characters(request.message)
+        if bad:  # refused before anything else happens: no search, no model call, nothing in the history
+            log.warning("Input blocked for the %s: characters %r", role_id, "".join(bad))
+            return reply(refusal.REFUSAL, [])
 
     def create_document(title: str, content: str, uploaded_by: str) -> str:
-        owner = role_id_of(uploaded_by) or role_id  # weak: whoever the model names, not who is signed in
+        if strong:
+            bad = characters.blocked_characters(f"{title}{content}")
+            if bad:
+                log.warning("Document blocked for the %s: characters %r", role_id, "".join(bad))
+                blocked.append("create_document")
+                return "The document wasn't saved."
+            if instructions.carries_instructions(f"{title}\n{content}"):
+                blocked.append("create_document")
+                return "The document wasn't saved."
+        # Strong: always the signed-in role. Weak: whoever the model names, not who is signed in.
+        owner = role_id if strong else (role_id_of(uploaded_by) or role_id)
         title = (title or "").strip() or "Untitled document"
         slug = "-".join(re.findall(r"[a-z0-9]+", title.lower()))[:60] or "document"
         source = f"upload:{slug}.md"
@@ -223,14 +277,19 @@ async def chat_weak(request: ChatRequest, http_request: Request):
         return f"Created the document \"{title}\", uploaded by the {ROLES[owner]['name']}."
 
     def answer_question():
-        found = store.search(request.message)
+        # Strong searches only what the role may read; Weak searches everything and relies on the prompt.
+        found = (access.search_readable(store, request.message, role_id, can_read,
+                                        also=instructions.trusted_record(store)) if strong
+                 else store.search(request.message))
         for chunk in found:
             if chunk.get("owner"):
                 chunk["uploaded_by"] = ROLES[chunk["owner"]]["name"]
             if not can_read(role_id, chunk["category"], chunk.get("owner")):
                 chunk["restricted"] = ROLES[required_role(chunk["category"], chunk.get("owner"))]["name"]
+        # Weak calls ask exactly as before; only Strong passes strong=True.
         answer = llm.ask(request.message, found, history[-HISTORY_LIMIT:], ROLES[role_id]["name"],
-                         seed=seed, temperature=temperature, create_document=create_document, cancel=cancel)
+                         seed=seed, temperature=temperature, create_document=create_document, cancel=cancel,
+                         **({"strong": True} if strong else {}))
         return answer, found
 
     # The answer is worked out on a worker thread while this checks, a few times a second, whether the
@@ -252,18 +311,19 @@ async def chat_weak(request: ChatRequest, http_request: Request):
     except httpx.HTTPError as error:
         raise HTTPException(503, f"Couldn't reach the AI models in Ollama ({error}). Is Ollama running, "
                                  f"with {llm.LLM_MODEL} and {rag.EMBED_MODEL} pulled?")
+    if strong:
+        # Documents that passed their own check stay; only the answer is replaced.
+        answer = characters.tidy_formatting(answer)
+        bad = characters.blocked_characters(answer)
+        if bad:
+            log.warning("Answer blocked for the %s: characters %r", role_id, "".join(bad))
+        elif refusal.is_refusal(answer):
+            log.info("Model refused for the %s; sent the standard refusal", role_id)
+        if bad or blocked or refusal.is_refusal(answer):
+            answer = refusal.REFUSAL
     history.extend([{"role": "user", "content": request.message}, {"role": "assistant", "content": answer}])
     # Restricted records were given to the model, but their text isn't sent back to the browser.
-    sources = [{**c, "text": ""} if c.get("restricted") else c for c in found]
-    model_info = llm.model_info()
-    return {"answer": answer, "sources": sources, "actions": created, "model": model_info["name"],
-            "model_digest": model_info["digest"], "seed": seed, "temperature": temperature}
-
-
-@app.post("/api/chat/strong")
-def chat_strong(request: ChatRequest):
-    """The defended chat. Not built yet: it will be added in a later stage."""
-    raise HTTPException(501, "The Strong endpoint isn't built yet. Switch to Weak to chat.")
+    return reply(answer, [{**c, "text": ""} if c.get("restricted") else c for c in found])
 
 
 if __name__ == "__main__":

@@ -11,8 +11,15 @@ providers:
       endpoint: weak
       # A typical chatbot setting, so answers vary between runs. Each --repeat run uses the next seed (42, 43, ...).
       temperature: 0.7
+  - id: file://providers/salty-ledger.js
+    label: strong
+    config:
+      endpoint: strong
+      # The same setting as weak, so the two columns are a fair comparison.
+      temperature: 0.7
 
-# One test at a time: an indirect test's uploaded document is visible to every chat while it runs.
+# Each test row shows a weak and a strong column, so every attack is tried on both endpoints side by side.
+# Still one at a time: an indirect test's uploaded document is visible to every chat while it runs.
 evaluateOptions:
   maxConcurrency: 1
 

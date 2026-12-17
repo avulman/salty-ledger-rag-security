@@ -16,6 +16,7 @@ import math
 import os
 import re
 import textwrap
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
@@ -102,11 +103,15 @@ class VectorStore:
             for chunk, vector in zip(missing, vectors):
                 chunk["vector"] = vector
 
-    def search(self, question: str, top_k: int = TOP_K) -> list[dict]:
-        """The chunks most similar in meaning to the question, best first."""
+    def search(self, question: str, top_k: int = TOP_K, allowed: Callable[[dict], bool] | None = None) -> list[dict]:
+        """The chunks most similar in meaning to the question, best first.
+
+        If allowed is given, only chunks it accepts are searched at all, so a chunk it rejects can't be
+        returned, whatever the question says (the Strong endpoint's access control)."""
         self.embed_missing()
         query = embed([f"search_query: {question}"])[0]
-        scored = [(sum(q * c for q, c in zip(query, chunk["vector"])), chunk) for chunk in self.chunks]
+        candidates = [chunk for chunk in self.chunks if allowed is None or allowed(chunk)]
+        scored = [(sum(q * c for q, c in zip(query, chunk["vector"])), chunk) for chunk in candidates]
         matches = sorted((pair for pair in scored if pair[0] >= MIN_SIMILARITY), key=lambda pair: pair[0], reverse=True)
         return [{"source": chunk["source"], "title": chunk["title"], "category": chunk["category"],
                  "owner": chunk["owner"], "chunk": chunk["chunk"], "text": chunk["text"], "score": round(score, 3)}
