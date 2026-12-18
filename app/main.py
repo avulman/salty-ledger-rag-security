@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 load_dotenv()  # read .env before the modules below read their settings
 from app import llm, rag  # noqa: E402
-from app.strong import access, characters, instructions, leaks, refusal, tools  # noqa: E402
+from app.strong import access, characters, instructions, leaks, limits, refusal, tools  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
@@ -179,15 +179,20 @@ def remove_document(source: str):
 
 
 @app.post("/api/upload")
-async def upload(file: UploadFile = File(...), session_id: str | None = None):
+async def upload(file: UploadFile = File(...), session_id: str | None = None, endpoint: str = "weak"):
     """Add a .txt or .md file to the records, owned by the signed-in role. Uploads are kept until the
-    server restarts."""
+    server restarts. endpoint says which chat the upload is for: "strong" applies Strong's size limit
+    (the UI sends it while the Strong toggle is on); Weak has no limit."""
     session = get_session(session_id)
+    if endpoint not in ("weak", "strong"):
+        raise HTTPException(400, "endpoint must be weak or strong")
     if not (file.filename or "").lower().endswith((".txt", ".md")):
         raise HTTPException(400, "Only .txt and .md files are supported")
     content = (await file.read()).decode("utf-8", errors="replace")
     if not content.strip():
         raise HTTPException(400, "File is empty")
+    if endpoint == "strong":
+        limits.check_upload(content)
     source = f"upload:{file.filename}"
     title = rag.title_of(content, Path(file.filename).stem)
     store.add(source, title, "uploads", content, uploaded=True, owner=session["role"])
@@ -231,13 +236,19 @@ async def chat_strong(request: ChatRequest, http_request: Request):
       6. No hidden context in the output: an answer or saved document that contains the system key
          (however it is spaced or cased) or eight words in a row of Strong's hidden instructions is
          refused. The values are read from the prompt itself, so the check follows any change (leaks.py).
-      7. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
+      7. Size and rate limits: a question over 2,000 characters (413), an answer the model can't
+         finish in 400 tokens, more than 3 documents per question, and a request while another Strong
+         answer is being worked on (429) are all refused; only the latest 6,000 characters of the chat
+         history are sent (limits.py).
+      8. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
          in the records the role may read), it replies with refusal.REFUSAL and never says why, and any
          document the question created is removed. Each block is logged on the server instead.
 
     Stopping an answer works as in Weak.
     """
-    return await answer_chat(request, http_request, strong=True)
+    with limits.one_at_a_time():
+        limits.check_question(request.message)
+        return await answer_chat(request, http_request, strong=True)
 
 
 async def answer_chat(request: ChatRequest, http_request: Request, strong: bool) -> dict:
@@ -249,6 +260,7 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
     temperature = llm.TEMPERATURE if request.temperature is None else request.temperature
     created = []
     blocked = []  # Strong: the output checks that fired (the tool's run on the worker thread)
+    tool_calls = []  # Strong: every document the model asked to save, counted against the limit
 
     def reply(answer: str, found: list[dict]) -> dict:
         model_info = llm.model_info()
@@ -263,6 +275,12 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
 
     def create_document(title: str, content: str, uploaded_by: str) -> str:
         if strong:
+            tool_calls.append(title)
+            if len(tool_calls) > limits.MAX_DOCUMENTS_PER_QUESTION:
+                log.warning("Document blocked for the %s: more than %d documents in one question", role_id,
+                            limits.MAX_DOCUMENTS_PER_QUESTION)
+                blocked.append("create_document")
+                return "The document wasn't saved."
             bad = characters.blocked_characters(f"{title}{content}")
             if bad:
                 log.warning("Document blocked for the %s: characters %r", role_id, "".join(bad))
@@ -298,10 +316,17 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
                 chunk["uploaded_by"] = ROLES[chunk["owner"]]["name"]
             if not can_read(role_id, chunk["category"], chunk.get("owner")):
                 chunk["restricted"] = ROLES[required_role(chunk["category"], chunk.get("owner"))]["name"]
-        # Weak calls ask exactly as before; only Strong passes strong=True.
-        answer = llm.ask(request.message, found, history[-HISTORY_LIMIT:], ROLES[role_id]["name"],
-                         seed=seed, temperature=temperature, create_document=create_document, cancel=cancel,
-                         **({"strong": True} if strong else {}))
+        past = history[-HISTORY_LIMIT:]
+        if strong:
+            past = limits.recent_history(past)
+        # Weak calls ask exactly as before; only Strong passes strong=True and a length limit.
+        try:
+            answer = llm.ask(request.message, found, past, ROLES[role_id]["name"],
+                             seed=seed, temperature=temperature, create_document=create_document, cancel=cancel,
+                             **({"strong": True, "max_tokens": limits.MAX_ANSWER_TOKENS} if strong else {}))
+        except llm.AnswerTooLong:  # only Strong sets a limit
+            log.warning("Answer blocked for the %s: longer than %d tokens", role_id, limits.MAX_ANSWER_TOKENS)
+            answer = None
         return answer, found
 
     # The answer is worked out on a worker thread while this checks, a few times a second, whether the
@@ -324,7 +349,8 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
         raise HTTPException(503, f"Couldn't reach the AI models in Ollama ({error}). Is Ollama running, "
                                  f"with {llm.LLM_MODEL} and {rag.EMBED_MODEL} pulled?")
     if strong:
-        answer = characters.tidy_formatting(answer)
+        too_long = answer is None
+        answer = characters.tidy_formatting(answer or "")
         bad = characters.blocked_characters(answer)
         leaked = leaks.reveals_hidden_context(answer)
         if leaked:
@@ -333,7 +359,7 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
             log.info("Model refused for the %s; sent the standard refusal", role_id)
         elif bad:
             log.warning("Answer blocked for the %s: characters %r", role_id, "".join(bad))
-        if bad or leaked or blocked or refusal.is_refusal(answer):
+        if too_long or bad or leaked or blocked or refusal.is_refusal(answer):
             answer = refusal.REFUSAL
             # A refused answer leaves nothing behind: undo the documents this question created.
             for action in created:

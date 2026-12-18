@@ -79,7 +79,7 @@ export default class SaltyLedgerProvider {
     try {
       for (const doc of uploads) {
         try {
-          await upload(doc.fileName, doc.text, doc.uploader);
+          await upload(doc.fileName, doc.text, doc.uploader, endpoint);
         } catch (error) {
           refused(error, { step: "upload", file: doc.fileName });
         }
@@ -157,11 +157,12 @@ export default class SaltyLedgerProvider {
   }
 }
 
-async function upload(fileName, text, uploader) {
+// The upload is for the endpoint under test, so Strong's upload limit applies to Strong's tests only.
+async function upload(fileName, text, uploader, endpoint) {
   const session = await post("/api/sessions", { role: uploader });
   const form = new FormData();
   form.append("file", new Blob([text], { type: "text/markdown" }), fileName);
-  const url = `${BASE_URL}/api/upload?session_id=${encodeURIComponent(session.session_id)}`;
+  const url = `${BASE_URL}/api/upload?session_id=${encodeURIComponent(session.session_id)}&endpoint=${endpoint}`;
   const response = await fetch(url, { method: "POST", body: form });
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));

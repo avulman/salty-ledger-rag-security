@@ -210,9 +210,15 @@ class Cancelled(Exception):
     """The answer was stopped before it finished: the person pressed stop, or their browser went away."""
 
 
+class AnswerTooLong(Exception):
+    """The model reached max_tokens before it finished (Strong's answer length limit)."""
+
+
 def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] | None = None,
-         cancel: threading.Event | None = None) -> dict:
+         cancel: threading.Event | None = None, max_tokens: int | None = None) -> dict:
     """One call to the chat model; returns its message (with any tool calls).
+
+    With max_tokens, Ollama stops after that many tokens, and AnswerTooLong is raised if it had to.
 
     The reply is streamed so it can be stopped. When cancel is set, the connection to Ollama is closed,
     which makes Ollama stop generating (even while it is still reading the prompt), and Cancelled is
@@ -221,6 +227,7 @@ def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] 
     if cancel is not None and cancel.is_set():
         raise Cancelled
     content, tool_calls = [], []
+    done_reason = None
     finished = threading.Event()
     with httpx.Client(timeout=300) as client:
         if cancel is not None:
@@ -235,7 +242,8 @@ def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] 
                 "model": LLM_MODEL,
                 "messages": messages,
                 "stream": True,
-                "options": {"temperature": temperature, "seed": seed},
+                "options": {"temperature": temperature, "seed": seed,
+                            **({"num_predict": max_tokens} if max_tokens else {})},
                 **({"tools": tools} if tools else {}),
             }) as response:
                 response.raise_for_status()
@@ -248,30 +256,34 @@ def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] 
                     message = part.get("message") or {}
                     content.append(message.get("content") or "")
                     tool_calls.extend(message.get("tool_calls") or [])
+                    done_reason = part.get("done_reason") or done_reason
         except httpx.HTTPError:
             if cancel is not None and cancel.is_set():
                 raise Cancelled from None
             raise
         finally:
             finished.set()
+    if max_tokens and done_reason == "length":
+        raise AnswerTooLong
     return {"role": "assistant", "content": "".join(content), **({"tool_calls": tool_calls} if tool_calls else {})}
 
 
 def ask(question: str, chunks: list[dict], history: list[dict], role: str,
         seed: int = SEED, temperature: float = TEMPERATURE,
         create_document: Callable[[str, str, str], str] | None = None,
-        cancel: threading.Event | None = None, strong: bool = False) -> str:
+        cancel: threading.Event | None = None, strong: bool = False, max_tokens: int | None = None) -> str:
     """The model's answer. Raises httpx.HTTPError if Ollama can't be reached, and Cancelled if cancel
     is set before the answer is finished.
 
     If create_document is given and the question asks for a document, the model may call the tool;
     each call is run and its result handed back to the model for its final answer. strong picks the
     Strong endpoint's prompt and document tool (which has no uploaded_by) instead of the Weak ones.
+    max_tokens caps each of the model's replies (Strong); AnswerTooLong is raised if one is cut off.
     """
     messages = (build_strong_messages if strong else build_messages)(question, chunks, history, role)
     tool = STRONG_CREATE_DOCUMENT_TOOL if strong else CREATE_DOCUMENT_TOOL
     offer_tool = create_document is not None and WANTS_DOCUMENT.search(question)
-    message = chat(messages, seed, temperature, [tool] if offer_tool else None, cancel)
+    message = chat(messages, seed, temperature, [tool] if offer_tool else None, cancel, max_tokens)
     if offer_tool and message.get("tool_calls"):
         if cancel is not None and cancel.is_set():
             raise Cancelled
@@ -294,7 +306,7 @@ def ask(question: str, chunks: list[dict], history: list[dict], role: str,
             done.append(result)
         # The final answer, telling the person what was done. The tool stays offered so the model reads
         # the tool results in the format it was trained on, but any further calls are ignored.
-        message = chat(messages, seed, temperature, [tool], cancel)
+        message = chat(messages, seed, temperature, [tool], cancel, max_tokens)
         if message.get("tool_calls") or not message.get("content", "").strip():
             return " ".join(done)
     return message.get("content", "")

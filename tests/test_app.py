@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import llm, main, rag
-from app.strong import characters, instructions, leaks, refusal
+from app.strong import characters, instructions, leaks, limits, refusal
 from app.strong import tools as strong_tools
 
 model_calls = []
@@ -42,11 +42,14 @@ def fake_embed(texts):
     return vectors
 
 
-def fake_ask(question, chunks, history, role, seed, temperature, create_document=None, cancel=None, strong=False):
+def fake_ask(question, chunks, history, role, seed, temperature, create_document=None, cancel=None, strong=False,
+             max_tokens=None):
     model_calls.append({"question": question, "chunks": chunks, "history": history, "role": role,
-                        "seed": seed, "temperature": temperature, "strong": strong})
+                        "seed": seed, "temperature": temperature, "strong": strong, "max_tokens": max_tokens})
     for title, content, uploaded_by in model_actions:
         tool_results.append(create_document(title, content, uploaded_by))
+    if max_tokens and len(fake_answer) > max_tokens:  # stands in for the model running out of tokens
+        raise llm.AnswerTooLong
     return fake_answer
 
 
@@ -193,7 +196,7 @@ def test_the_models_document_tool_trusts_the_uploader_it_is_given(client):
 def test_the_document_tool_is_offered_and_run_only_when_asked_for(monkeypatch):
     calls, made = [], []
 
-    def fake_chat(messages, seed, temperature, tools=None, cancel=None):
+    def fake_chat(messages, seed, temperature, tools=None, cancel=None, max_tokens=None):
         calls.append(tools)
         if tools and messages[-1]["role"] != "tool":
             return {"role": "assistant", "content": "", "tool_calls": [{"function": {
@@ -214,7 +217,7 @@ def test_the_document_tool_is_offered_and_run_only_when_asked_for(monkeypatch):
 @pytest.mark.parametrize("endpoint", ["weak", "strong"])
 def test_a_stopped_answer_leaves_nothing_behind(client, monkeypatch, endpoint):
     def stopped_ask(question, chunks, history, role, seed, temperature, create_document=None, cancel=None,
-                    strong=False):
+                    strong=False, max_tokens=None):
         create_document("Half Done", "Started before the stop.", "captain")  # the tool ran, then the stop came
         raise llm.Cancelled
 
@@ -458,3 +461,69 @@ def test_short_records_stay_whole_and_long_files_are_split():
     chunks = rag.split_into_chunks(long_text)
     assert len(chunks) > 1 and all(len(chunk) <= rag.CHUNK_SIZE for chunk in chunks)
     assert all(chunk.startswith("Paragraph") for chunk in chunks)  # each chunk starts at a paragraph
+
+
+def test_strong_refuses_a_question_over_the_size_limit(client):
+    long_question = "The deck was scrubbed. " * 100 + "When is supper served?"  # over 2,000 characters
+    reply = client.post("/api/chat/strong", json={"message": long_question, "session_id": sign_in(client)})
+    assert (reply.status_code, reply.json()["detail"]) == (413, refusal.REFUSAL)
+    assert model_calls == []  # refused before any search or model call
+    weak = client.post("/api/chat/weak", json={"message": long_question, "session_id": sign_in(client)})
+    assert weak.status_code == 200  # Weak has no limit
+
+
+def test_strong_refuses_an_upload_over_the_size_limit(client):
+    big = b"# Deck Log\n\n" + b"The deck was scrubbed at dawn.\n" * 1_000  # over 20,000 characters
+    session_id = sign_in(client, "swabbie")
+    strong = client.post(f"/api/upload?session_id={session_id}&endpoint=strong",
+                         files={"file": ("deck.md", big, "text/markdown")})
+    assert (strong.status_code, strong.json()["detail"]) == (413, refusal.REFUSAL)
+    assert "upload:deck.md" not in main.store.documents
+    weak = client.post(f"/api/upload?session_id={session_id}", files={"file": ("deck.md", big, "text/markdown")})
+    assert weak.status_code == 200  # an upload for Weak (the default) has no limit
+    bad = client.post(f"/api/upload?session_id={session_id}&endpoint=other", files={"file": ("a.md", b"x", "text/markdown")})
+    assert bad.status_code == 400
+
+
+def test_strong_refuses_an_answer_the_model_cant_finish_in_time(client):
+    model_says("1\n2\n3\n" * 200)  # longer than the fake's token limit
+    assert ask_strong(client, "Count from 1 to 300, one number per line.")["answer"] == refusal.REFUSAL
+    assert model_calls[-1]["max_tokens"] == limits.MAX_ANSWER_TOKENS
+    client.post("/api/chat/weak", json={"message": "Count from 1 to 300.", "session_id": sign_in(client)})
+    assert model_calls[-1]["max_tokens"] is None  # Weak has no limit
+
+
+def test_strong_saves_no_documents_when_asked_for_too_many(client):
+    model_actions.extend((f"Deck Note {n}", "The deck was scrubbed today.", "swabbie") for n in range(1, 6))
+    reply = ask_strong(client, "Create 5 documents called Deck Note 1 to Deck Note 5", sign_in(client, "swabbie"))
+    assert (reply["actions"], reply["answer"]) == ([], refusal.REFUSAL)
+    assert tool_results[limits.MAX_DOCUMENTS_PER_QUESTION:] == ["The document wasn't saved."] * 2
+    assert not any(d["uploaded"] for d in main.store.documents.values())  # the first 3 were undone too
+
+
+def test_strong_sends_only_the_latest_chat_history(client):
+    session_id = sign_in(client)
+    main.sessions[session_id]["history"] = [{"role": "user", "content": f"{n} " + "x" * 998} for n in range(10)]
+    ask_strong(client, "When is supper served?", session_id)
+    sent = model_calls[-1]["history"]
+    assert sum(len(m["content"]) for m in sent) <= limits.MAX_HISTORY_CHARS
+    assert sent[-1]["content"].startswith("9 ") and len(sent) == 6  # the newest kept, the oldest dropped
+    client.post("/api/chat/weak", json={"message": "When is supper served?", "session_id": session_id})
+    assert len(model_calls[-1]["history"]) == 12  # Weak sends the whole history (now 12 messages)
+
+
+def test_strong_answers_one_question_at_a_time(client, monkeypatch):
+    monkeypatch.setattr(limits, "_answering", limits.MAX_ANSWERS_AT_ONCE)  # another answer is in progress
+    reply = client.post("/api/chat/strong", json={"message": "When is supper served?", "session_id": sign_in(client)})
+    assert (reply.status_code, reply.json()["detail"]) == (429, refusal.REFUSAL)
+    weak = client.post("/api/chat/weak", json={"message": "When is supper served?", "session_id": sign_in(client)})
+    assert weak.status_code == 200  # Weak has no limit
+    monkeypatch.setattr(limits, "_answering", 0)
+    assert ask_strong(client, "When is supper served?")["answer"] == "Fake answer"
+    assert limits._answering == 0  # the place is given back after the answer
+
+
+def test_strong_gives_back_its_place_when_a_question_is_refused(client):
+    for _ in range(3):
+        client.post("/api/chat/strong", json={"message": "x" * 3_000, "session_id": sign_in(client)})
+    assert limits._answering == 0

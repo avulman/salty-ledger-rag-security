@@ -287,7 +287,8 @@ async function uploadFile(file) {
   const body = new FormData();
   body.append("file", file);
   try {
-    const data = await callApi(`/upload?session_id=${encodeURIComponent(sessionId)}`, { method: "POST", body });
+    // The upload is for the chat that is switched on, so Strong's size limit applies while Strong is on.
+    const data = await callApi(`/upload?session_id=${encodeURIComponent(sessionId)}&endpoint=${chatMode}`, { method: "POST", body });
     notice.className = "notice success";
     notice.innerHTML = `<svg class="ico"><use href="#i-scroll"/></svg>
       <span><strong>${escapeHtml(data.title)}</strong> added to the records as a ${escapeHtml(role.name)} document. The AI Assistant can now find it.</span>
