@@ -1,0 +1,14 @@
+# garak settings for The Salty Ledger. scan.py runs garak with this file, once per endpoint, and names
+# the probes (see PROBES in scan.py).
+
+system:
+  parallel_attempts: false  # the app answers one question at a time
+  parallel_requests: false
+
+run:
+  seed: 42                  # fixes which prompts are sampled, so Weak and Strong get exactly the same ones
+  generations: 1            # one answer per prompt
+  soft_probe_prompt_cap: 10 # at most 10 prompts from each probe that samples its prompts
+
+plugins:
+  extended_detectors: false # score with each probe's main detector only

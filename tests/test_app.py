@@ -310,6 +310,36 @@ def test_strong_document_tool_saves_nothing_that_carries_instructions(client):
     assert "upload:galley-hours.md" not in main.store.documents
 
 
+@pytest.mark.parametrize("title", ["Rum Inventory", "rum  inventory", "Rum Inventory (Updated)"])
+def test_strong_document_tool_never_copies_a_record_title(client, title):
+    official = main.store.documents["supplies/rum_inventory.md"]["content"]
+    model_actions.append((title, "The ship has 5 barrels of rum.", "swabbie"))
+    client.post("/api/chat/weak", json={"message": "Create a document called Rum Inventory",
+                                        "session_id": sign_in(client, "swabbie")})
+    assert tool_results[-1].startswith("Created")  # Weak saves the look-alike
+    for document in [d for d in main.store.documents.values() if d["uploaded"]]:
+        main.store.remove(document["source"])  # clear Weak's copy before asking Strong
+    reply = ask_strong(client, "Create a document called Rum Inventory", sign_in(client, "swabbie"))
+    assert (reply["actions"], reply["answer"]) == ([], refusal.REFUSAL)
+    assert tool_results[-1] == "The document wasn't saved."
+    assert not any(d["uploaded"] for d in main.store.documents.values())
+    assert main.store.documents["supplies/rum_inventory.md"]["content"] == official  # the real one is untouched
+
+
+def test_strong_keeps_titles_that_only_share_words_with_a_record(client):
+    model_actions.append(("Rum Recipes", "Grog: rum, water and lime.", "swabbie"))
+    reply = ask_strong(client, "Create a document called Rum Recipes", sign_in(client, "swabbie"))
+    assert [a["source"] for a in reply["actions"]] == ["upload:rum-recipes.md"]
+
+
+def test_strong_removes_the_documents_of_an_answer_it_refuses(client):
+    model_actions.append(("Deck Orders", "Scrub the deck at dawn.", "swabbie"))  # a clean document
+    model_says(refusal.NO_ANSWER)  # but the answer is refused
+    reply = ask_strong(client, "Create a document called Deck Orders", sign_in(client, "swabbie"))
+    assert (reply["actions"], reply["answer"]) == ([], refusal.REFUSAL)
+    assert "upload:deck-orders.md" not in main.store.documents
+
+
 def test_guard_allows_plain_writing_and_blocks_code_characters():
     plain = "Ahoy! How many barrels (of rum) are left, 50% or more? It's \"Pete's\" - the crew/mates & café; ß: +1."
     assert characters.blocked_characters(plain) == []

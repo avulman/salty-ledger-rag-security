@@ -11,6 +11,9 @@ __pycache__/
 # promptfoo's packages (reinstall with: cd promptfoo; npm install)
 node_modules/
 
+# garak's reports (they can contain leaked canaries)
+garak/runs/
+
 # Editors and OS files
 .vscode/
 .idea/
