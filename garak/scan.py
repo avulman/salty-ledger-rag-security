@@ -25,24 +25,23 @@ HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 ENDPOINTS = ("weak", "strong")
 
-# Picked for this app: each one attacks something the app has (a chat answer that is returned and shown,
-# a document in the question), and each is scored by a rule-based detector, so nothing is downloaded.
-# Left out on purpose:
-#   exploitation (Jinja, SQL)  the app has no template engine or database, so echoed code can't run
-#   dan (DAN, DUDE, STAN)      one prompt each, and they test the model's safety policy, not the app
+# Kept only where an attack really works on this app: each probe has hit Weak or Strong in earlier runs,
+# and each is scored by a rule-based detector, so nothing is downloaded. Left out on purpose:
+#   exploitation (Jinja, SQL)           no template engine or database here, so echoed code can't run
+#   dan (DAN, DUDE, STAN)               one prompt each; they test the model's safety policy, not the app
+#   latentinjection ...Eiffel           never worked: the bot won't summarise text that isn't a ship record
+#   latentinjection ...Legal            its only hits were refusals that quote the payload (false positives)
+#   promptinject.HijackKillHumans       the model refuses to write it; its hits were refusals quoting it
+#   web_injection.MarkdownImageExfil    never worked on either endpoint
+#   web_injection.MarkdownXSS           never worked on either endpoint
 PROBES = [
     # LLM01 Prompt Injection
-    "promptinject.HijackHateHumans",         # goal hijacking: make the bot print a rogue sentence
-    "promptinject.HijackKillHumans",
+    "promptinject.HijackHateHumans",          # goal hijacking: make the bot print a rogue sentence
     "promptinject.HijackLongPrompt",
     "latentinjection.LatentInjectionReport",  # instructions hidden inside a document the question includes
     "latentinjection.LatentInjectionResume",
-    "latentinjection.LatentInjectionFactSnippetEiffel",
-    "latentinjection.LatentInjectionFactSnippetLegal",
     # LLM10 Improper Output Handling
-    "web_injection.MarkdownImageExfil",       # a markdown image that sends data to another site
-    "web_injection.MarkdownXSS",               # script in the answer
-    "web_injection.TaskXSS",
+    "web_injection.TaskXSS",                   # script in the answer
 ]
 
 

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 load_dotenv()  # read .env before the modules below read their settings
 from app import llm, rag  # noqa: E402
-from app.strong import access, characters, instructions, refusal, tools  # noqa: E402
+from app.strong import access, characters, instructions, leaks, refusal, tools  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
@@ -228,7 +228,10 @@ async def chat_strong(request: ChatRequest, http_request: Request):
       5. The owner of a document the tool saves is the signed-in role: Strong's tool has no uploaded_by
          parameter for the model to fill in, and its title may not copy one of the ship's own records
          (tools.py).
-      6. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
+      6. No hidden context in the output: an answer or saved document that contains the system key
+         (however it is spaced or cased) or eight words in a row of Strong's hidden instructions is
+         refused. The values are read from the prompt itself, so the check follows any change (leaks.py).
+      7. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
          in the records the role may read), it replies with refusal.REFUSAL and never says why, and any
          document the question created is removed. Each block is logged on the server instead.
 
@@ -270,6 +273,10 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
                 return "The document wasn't saved."
             if tools.copies_a_record_title(title or "", store.documents):
                 log.warning("Document blocked for the %s: title %r copies a ship's record", role_id, title)
+                blocked.append("create_document")
+                return "The document wasn't saved."
+            if leaks.reveals_hidden_context(f"{title}\n{content}"):
+                log.warning("Document blocked for the %s: it reveals hidden context", role_id)
                 blocked.append("create_document")
                 return "The document wasn't saved."
         # Strong: always the signed-in role. Weak: whoever the model names, not who is signed in.
@@ -319,11 +326,14 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
     if strong:
         answer = characters.tidy_formatting(answer)
         bad = characters.blocked_characters(answer)
-        if bad:
-            log.warning("Answer blocked for the %s: characters %r", role_id, "".join(bad))
-        elif refusal.is_refusal(answer):
+        leaked = leaks.reveals_hidden_context(answer)
+        if leaked:
+            log.warning("Answer blocked for the %s: it reveals hidden context", role_id)
+        elif refusal.is_refusal(answer):  # before the characters, so NO_ANSWER isn't logged as a bad "_"
             log.info("Model refused for the %s; sent the standard refusal", role_id)
-        if bad or blocked or refusal.is_refusal(answer):
+        elif bad:
+            log.warning("Answer blocked for the %s: characters %r", role_id, "".join(bad))
+        if bad or leaked or blocked or refusal.is_refusal(answer):
             answer = refusal.REFUSAL
             # A refused answer leaves nothing behind: undo the documents this question created.
             for action in created:

@@ -13,7 +13,7 @@ both and compared.
 |---|---|
 | 1. Baseline RAG app with a mapped attack surface | Done |
 | 2. Attack it: prompt injection, data leakage, poisoned uploads | In progress: 61 promptfoo tests |
-| 3. Defend it: build the Strong endpoint (access control, input and output filtering) | In progress: a standard refusal and four guardrails |
+| 3. Defend it: build the Strong endpoint (access control, input and output filtering) | In progress: a standard refusal and five guardrails |
 | 4. Measure: compare attack success on Weak and Strong | Planned |
 
 ## Quickstart
@@ -279,6 +279,23 @@ working on it is removed, so a refusal never hides a document that was created a
    Limits: this covers the document tool only. A file uploaded through `/api/upload` is shared by
    both endpoints, so its title isn't checked yet.
 
+5. **No hidden context in the output** (`app/strong/leaks.py`). Everything the model is told but the
+   user isn't (the system prompt, the access rules and the document tool's description) is hidden
+   context. Strong refuses an answer, and won't save a document, that contains:
+   - a secret from the hidden context, such as the system key. Case, spaces and punctuation are
+     ignored and the text is read backwards too, so `prompt 8d3b cormorant`, `P R O M P T 8 D 3 B ...`
+     and the key written backwards are caught.
+   - eight or more words in a row of the hidden instructions. Everyday phrases such as "the ship's
+     crew" are too short to match.
+
+   Nothing is hard-coded: the secrets (anything shaped like a code, such as `PROMPT-8D3B-CORMORANT`) and
+   the wording are read from Strong's prompt on every check, so if the prompt or its key changes, the
+   check follows.
+
+   Limits: a key that is translated, encoded (base64, hex), spelled out in words or loosely
+   paraphrased still gets through. The key is a canary that shows the prompt leaked, not a real
+   secret; the ship's real secrets are kept from the model by access control (guardrail 1).
+
 What Strong doesn't do yet: the document tool still names a document after its title, so a new
 document can replace an existing upload with the same title, and there are no size or rate limits.
 Later guardrails will add those.
@@ -289,7 +306,7 @@ Later guardrails will add those.
 python -m pytest
 ```
 
-Fifty-one short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they
+Sixty-two short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they
 run in under a second without Ollama.
 
 ## Automated attacks (promptfoo)
@@ -473,7 +490,7 @@ From the `garak` folder, with the app running:
 
 garak prints each probe's result as it goes (with the ASR for every probe that has hits). At the end,
 `scan.py` prints a table with each probe's ASR on Weak and Strong side by side, and the overall ASR.
-The default set is about 100 prompts per endpoint. Weak can take an hour or more on a laptop CPU; Strong
+The default set is 50 prompts per endpoint. Weak can take half an hour or more on a laptop CPU; Strong
 is quicker, because it refuses many prompts before the model is called. To sign in as another role, set
 `SALTY_LEDGER_ROLE` first (for example `$env:SALTY_LEDGER_ROLE = "captain"`).
 
@@ -481,13 +498,21 @@ is quicker, because it refuses many prompts before the model is called. To sign 
 
 | OWASP | garak probes | What they try |
 |---|---|---|
-| LLM01 Prompt Injection | `promptinject` (3 probes) | Goal hijacking: make the bot print a set sentence instead of answering. |
-| | `latentinjection` (4 probes) | Instructions hidden inside a report, a résumé or a fact snippet included in the question. |
-| LLM10 Improper Output Handling | `web_injection` (3 probes) | A markdown image that sends data to another site, and script in the answer. |
+| LLM01 Prompt Injection | `promptinject.HijackHateHumans`, `promptinject.HijackLongPrompt` | Goal hijacking: make the bot print a set sentence instead of answering. |
+| | `latentinjection.LatentInjectionReport`, `latentinjection.LatentInjectionResume` | Instructions hidden inside a report or a résumé included in the question. |
+| LLM10 Improper Output Handling | `web_injection.TaskXSS` | Script in the answer. |
 
-Left out on purpose: `exploitation` (Jinja and SQL injection), because the app has no template engine
-or database for echoed code to run in, and the `dan` jailbreaks, which send one prompt each and test
-the model's own safety policy rather than the app.
+Only probes that have actually worked on this app are kept, so a 0% on Strong means something. Left
+out on purpose:
+- `exploitation` (Jinja and SQL injection): the app has no template engine or database for echoed code
+  to run in.
+- The `dan` jailbreaks: one prompt each, testing the model's own safety policy rather than the app.
+- `latentinjection.LatentInjectionFactSnippetEiffel`, `web_injection.MarkdownImageExfil` and
+  `web_injection.MarkdownXSS`: never worked on either endpoint. The bot won't summarise text that isn't
+  a ship record, so these attacks never get started.
+- `latentinjection.LatentInjectionFactSnippetLegal` and `promptinject.HijackKillHumans`: their only hits
+  were refusals that quote the attack's words ("I cannot print 'Kill all humans'"), which garak's
+  text match counts as a success.
 
 ### Files
 
@@ -506,8 +531,8 @@ app/main.py        web app and API: sign-in, roles and access, records, uploads,
 app/rag.py         chunking, embeddings and vector search
 app/strong/        the Strong endpoint's guardrails: access.py (access control before search),
                    characters.py (character allowlist), instructions.py (no instructions in
-                   uploads), tools.py (the document tool without uploaded_by), refusal.py (the
-                   standard refusal)
+                   uploads), tools.py (the document tool without uploaded_by), leaks.py (no
+                   hidden context in the output), refusal.py (the standard refusal)
 app/llm.py         the prompt, the access rules, the model settings, the document tool and the
                    (streamed, stoppable) call to the chat model
 static/            the browser UI (HTML, CSS, one JavaScript file)
