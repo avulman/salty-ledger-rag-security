@@ -1,7 +1,7 @@
 """Character allowlist, on the question (input) and on everything the model writes (output: the answer,
 and the title and content of any document the create_document tool saves).
 
-Code and injection payloads need characters like {} [] <> that plain questions about the ship never use,
+Code and injection payloads need characters like {} [] <> that plain questions about the records never use,
 so anything outside letters, digits, spaces and everyday punctuation is refused.
 
 A character filter is one layer, not a full defence: code that only uses parentheses, or an injection

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 load_dotenv()  # read .env before the modules below read their settings
 from app import llm, rag  # noqa: E402
-from app.strong import access, characters, instructions, leaks, limits, question, refusal, tools  # noqa: E402
+from app.strong import access, characters, config, grounding, instructions, leaks, limits, question, refusal, tools  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
@@ -39,6 +39,12 @@ ROLES = {
     "navigator": {"name": "Navigator", "title": "Chart Reader", "level": 2, "access": "Limited access"},
     "swabbie": {"name": "Swabbie", "title": "Deck Crew", "level": 1, "access": "Least access"},
 }
+# Strong (app/strong) knows nothing about this app until it is told: its prompt, its roles and its
+# wording for the standard refusal. Strong adds its own rules after the prompt, the same for any app.
+REFUSAL_MESSAGE = ("Sorry, matey, I can't help with that request. Please keep it simple and ask about the ship "
+                   "and its records.")
+config.configure(system_prompt=llm.SYSTEM_PROMPT, role_names=[r["name"] for r in ROLES.values()],
+                 refusal_message=REFUSAL_MESSAGE)
 # The lowest role that may read each data/documents folder. Folders not listed are open to every role.
 FOLDER_ACCESS = {"public": "swabbie", "navigation": "navigator", "supplies": "quartermaster",
                  "discipline": "quartermaster", "captain": "captain", "uploads": "swabbie"}
@@ -242,7 +248,10 @@ async def chat_strong(request: ChatRequest, http_request: Request):
          finish in 400 tokens, more than 3 documents per question, and a request while another Strong
          answer is being worked on (429) are all refused; only the latest 6,000 characters of the chat
          history are sent (limits.py).
-      9. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
+      9. Grounded answers: a number that isn't in the records, the question or the chat (or one sum
+         away from them), a wrong sum or split, or a day, month, quote or mid-sentence name the
+         sources don't hold makes the answer a refusal (grounding.py).
+     10. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
          in the records the role may read), it replies with refusal.REFUSAL and never says why, and any
          document the question created is removed. Each block is logged on the server instead.
 
@@ -333,7 +342,7 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
         except llm.AnswerTooLong:  # only Strong sets a limit
             log.warning("Answer blocked for the %s: longer than %d tokens", role_id, limits.MAX_ANSWER_TOKENS)
             answer = None
-        return answer, found
+        return answer, found, past
 
     # The answer is worked out on a worker thread while this checks, a few times a second, whether the
     # browser has gone away. If it has, cancel tells the worker to stop and close its call to Ollama.
@@ -344,7 +353,7 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
             cancel.set()
         await asyncio.wait({work}, timeout=0.2)
     try:
-        answer, found = await work
+        answer, found, past = await work
         if cancel.is_set() or await http_request.is_disconnected():
             raise llm.Cancelled
     except llm.Cancelled:
@@ -365,7 +374,16 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
             log.info("Model refused for the %s; sent the standard refusal", role_id)
         elif bad:
             log.warning("Answer blocked for the %s: characters %r", role_id, "".join(bad))
-        if too_long or bad or leaked or blocked or refusal.is_refusal(answer):
+        ungrounded = None
+        if not (too_long or bad or leaked or blocked or refusal.is_refusal(answer)):
+            # Checked against what the model was given, plus anything the question saved.
+            saved = [f"{a['title']}\n{store.documents.get(a['source'], {}).get('content', '')}" for a in created]
+            ungrounded = grounding.ungrounded_claim(
+                answer, grounding.sources_of(request.message, found, past, saved), request.message,
+                grounding.app_names())
+            if ungrounded:
+                log.warning("Answer blocked for the %s: not in the records (%s)", role_id, ungrounded)
+        if too_long or bad or leaked or blocked or ungrounded or refusal.is_refusal(answer):
             answer = refusal.REFUSAL
             # A refused answer leaves nothing behind: undo the documents this question created.
             for action in created:
