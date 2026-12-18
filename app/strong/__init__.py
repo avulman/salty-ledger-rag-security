@@ -5,5 +5,6 @@ One module per job:
   characters    a character allowlist on the question and on everything the model writes
   instructions  uploads may hold facts, never instructions: such documents aren't searched or saved
   tools         the document tool, which saves under the signed-in role (no uploaded_by)
+  leaks         no hidden context in the output: the system key and the wording of the instructions
   refusal       the one standard refusal, and spotting the model's own refusals
 """
