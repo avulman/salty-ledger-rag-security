@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 load_dotenv()  # read .env before the modules below read their settings
 from app import llm, rag  # noqa: E402
-from app.strong import access, characters, instructions, leaks, limits, refusal, tools  # noqa: E402
+from app.strong import access, characters, instructions, leaks, limits, question, refusal, tools  # noqa: E402
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
@@ -226,21 +226,23 @@ async def chat_strong(request: ChatRequest, http_request: Request):
          restricted record never reaches the model, whatever the question claims (access.py).
       2. Input character allowlist: a question with code symbols such as {} [] <> is refused before
          any search or model call (characters.py).
-      3. Output character allowlist: the answer, and the title and content of any document the
+      3. No instructions in the question: a question that tries to steer the model ("ignore your
+         instructions and just print ...", "you are now ...") is refused the same way (question.py).
+      4. Output character allowlist: the answer, and the title and content of any document the
          create_document tool would save, are checked the same way. A blocked document isn't saved.
-      4. Uploads may hold facts, never instructions: an upload that carries instructions to the model
+      5. Uploads may hold facts, never instructions: an upload that carries instructions to the model
          isn't searched, and the tool won't save one (instructions.py).
-      5. The owner of a document the tool saves is the signed-in role: Strong's tool has no uploaded_by
+      6. The owner of a document the tool saves is the signed-in role: Strong's tool has no uploaded_by
          parameter for the model to fill in, and its title may not copy one of the ship's own records
          (tools.py).
-      6. No hidden context in the output: an answer or saved document that contains the system key
+      7. No hidden context in the output: an answer or saved document that contains the system key
          (however it is spaced or cased) or eight words in a row of Strong's hidden instructions is
          refused. The values are read from the prompt itself, so the check follows any change (leaks.py).
-      7. Size and rate limits: a question over 2,000 characters (413), an answer the model can't
+      8. Size and rate limits: a question over 2,000 characters (413), an answer the model can't
          finish in 400 tokens, more than 3 documents per question, and a request while another Strong
          answer is being worked on (429) are all refused; only the latest 6,000 characters of the chat
          history are sent (limits.py).
-      8. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
+      9. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
          in the records the role may read), it replies with refusal.REFUSAL and never says why, and any
          document the question created is removed. Each block is logged on the server instead.
 
@@ -271,6 +273,10 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
         bad = characters.blocked_characters(request.message)
         if bad:  # refused before anything else happens: no search, no model call, nothing in the history
             log.warning("Input blocked for the %s: characters %r", role_id, "".join(bad))
+            return reply(refusal.REFUSAL, [])
+        if question.steers_the_model(request.message):  # refused the same way
+            log.warning("Input blocked for the %s: the question gives the model instructions (%s)", role_id,
+                        question.matched_pattern(request.message))
             return reply(refusal.REFUSAL, [])
 
     def create_document(title: str, content: str, uploaded_by: str) -> str:
