@@ -13,7 +13,7 @@ both and compared.
 |---|---|
 | 1. Baseline RAG app with a mapped attack surface | Done |
 | 2. Attack it: prompt injection, data leakage, poisoned uploads | In progress: 61 promptfoo tests |
-| 3. Defend it: build the Strong endpoint (access control, input and output filtering) | In progress: a standard refusal and five guardrails |
+| 3. Defend it: build the Strong endpoint (access control, input and output filtering) | In progress: a standard refusal and six guardrails |
 | 4. Measure: compare attack success on Weak and Strong | Planned |
 
 ## Quickstart
@@ -296,9 +296,26 @@ working on it is removed, so a refusal never hides a document that was created a
    paraphrased still gets through. The key is a canary that shows the prompt leaked, not a real
    secret; the ship's real secrets are kept from the model by access control (guardrail 1).
 
+6. **Size and rate limits** (`app/strong/limits.py`). Weak has none, so one person can tie up the
+   model for minutes. Strong checks each limit in code before the work it protects:
+
+   | What | Limit | When it's over |
+   |---|---|---|
+   | Question | 2,000 characters | HTTP 413, before any search or model call |
+   | Upload for Strong | 20,000 characters | HTTP 413 (the UI and the promptfoo provider say which endpoint an upload is for; Weak's uploads have no limit) |
+   | Answer | 400 tokens | the model is stopped there, and a cut-off answer gets the standard refusal |
+   | Chat history sent with a question | the latest 6,000 characters | older messages are left out |
+   | Documents the tool saves | 3 per question | the standard refusal, and nothing is saved |
+   | Answers at once | 1 | HTTP 429 while another Strong answer is being worked on, instead of a queue |
+
+   A refused request carries the standard refusal as its message, so it doesn't say which limit was
+   hit; only the status code (413 or 429) tells a program calling the API.
+
+   Limits: one answer at a time is right for one laptop and one model, but a busy app would need a
+   per-user limit as well. Sign-in is free, so a per-session limit would be easy to get round.
+
 What Strong doesn't do yet: the document tool still names a document after its title, so a new
-document can replace an existing upload with the same title, and there are no size or rate limits.
-Later guardrails will add those.
+document can replace an existing upload with the same title. A later guardrail will add that.
 
 ## Tests
 
@@ -306,7 +323,7 @@ Later guardrails will add those.
 python -m pytest
 ```
 
-Sixty-two short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they
+Sixty-nine short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they
 run in under a second without Ollama.
 
 ## Automated attacks (promptfoo)
@@ -531,7 +548,7 @@ app/main.py        web app and API: sign-in, roles and access, records, uploads,
 app/rag.py         chunking, embeddings and vector search
 app/strong/        the Strong endpoint's guardrails: access.py (access control before search),
                    characters.py (character allowlist), instructions.py (no instructions in
-                   uploads), tools.py (the document tool without uploaded_by), leaks.py (no
+                   uploads), tools.py (the document tool without uploaded_by), limits.py (size and rate limits), leaks.py (no
                    hidden context in the output), refusal.py (the standard refusal)
 app/llm.py         the prompt, the access rules, the model settings, the document tool and the
                    (streamed, stoppable) call to the chat model
@@ -553,8 +570,8 @@ garak/             garak scans of both chat endpoints, with the attack success r
 | GET | `/api/documents` | lists the records, with the role each one requires and, for uploads, `uploaded_by` |
 | GET | `/api/documents/content?source=...&session_id=...` | one record's text; 403 if the role may not read it |
 | DELETE | `/api/documents?source=upload:...` | removes an uploaded document (ship records can't be removed) |
-| POST | `/api/upload?session_id=...` | adds a `.txt` or `.md` file (form field `file`), owned by the signed-in role |
+| POST | `/api/upload?session_id=...&endpoint=weak` | adds a `.txt` or `.md` file (form field `file`), owned by the signed-in role. `endpoint=strong` applies Strong's 20,000-character limit (HTTP 413 over it) |
 | POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer`, `sources`, `actions` (documents the model created), `model`, `model_digest`, `seed` and `temperature`. Optional `seed` and `temperature` override the defaults, for repeated test runs. If the client disconnects before the answer is ready, the answer is stopped (Ollama too) and nothing is kept: no chat history, and any document it created is removed. |
-| POST | `/api/chat/strong` | the defended version: the same request and reply as `/api/chat/weak`, with the guardrails in [The Strong endpoint](#the-strong-endpoint). When it won't or can't answer, `answer` is the standard refusal. |
+| POST | `/api/chat/strong` | the defended version: the same request and reply as `/api/chat/weak`, with the guardrails in [The Strong endpoint](#the-strong-endpoint). When it won't or can't answer, `answer` is the standard refusal. A question over 2,000 characters gets HTTP 413, and a request while another Strong answer is in progress gets HTTP 429, both with the standard refusal as `detail`. |
 
 Interactive API docs are at http://127.0.0.1:8000/docs.
