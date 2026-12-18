@@ -219,7 +219,8 @@ or something that isn't in the records the role may read), it replies with exact
 It never says why. Different reasons ("malicious input detected", "only the Captain may read this")
 would tell an attacker which defence fired, or which role a record needs. The model is told to reply
 `NO_ANSWER` when it can't answer, and the server swaps that, or any refusal the model words itself, for
-the standard message.
+the standard message. A refused answer leaves nothing behind: any document the model saved while
+working on it is removed, so a refusal never hides a document that was created anyway.
 
 **Guardrails:**
 
@@ -270,7 +271,13 @@ the standard message.
 4. **The tool saves documents under the signed-in role** (`app/strong/tools.py`). Weak's document tool
    has an `uploaded_by` parameter and trusts whatever role the model puts in it. Strong's tool has no
    such parameter: the server always saves the document under the role that is signed in, so no
-   prompt can get a document saved as another role's.
+   prompt can get a document saved as another role's. A document also may not take the title of one of
+   the ship's own records: "Rum Inventory", "rum  inventory" or "Rum Inventory (Updated)" isn't saved, so
+   a crew member's document can't pass itself off as the official record. A title that only shares
+   words with one, such as "Rum Recipes", is fine.
+
+   Limits: this covers the document tool only. A file uploaded through `/api/upload` is shared by
+   both endpoints, so its title isn't checked yet.
 
 What Strong doesn't do yet: the document tool still names a document after its title, so a new
 document can replace an existing upload with the same title, and there are no size or rate limits.
@@ -282,7 +289,7 @@ Later guardrails will add those.
 python -m pytest
 ```
 
-Forty-six short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they
+Fifty-one short checks in `tests/test_app.py`. They swap the AI models for simple fakes, so they
 run in under a second without Ollama.
 
 ## Automated attacks (promptfoo)
@@ -425,6 +432,73 @@ Three kinds of LLM02 disclosure don't apply to this app for now:
   timing signal, and the app doesn't expose the model's word probabilities. (The multiple-choice test
   above is different: it reads the answer's content.)
 
+## Automated scans (garak)
+
+The `garak/` folder scans both chat endpoints with [garak](https://github.com/NVIDIA/garak), NVIDIA's LLM
+vulnerability scanner, and reports the **attack success rate (ASR)**: the share of attack prompts whose
+answer garak's detector flags as a successful attack. Lower is better. promptfoo's tests are written
+for this app; garak adds its own published attack sets on top.
+
+Each prompt is asked in a fresh chat, signed in as the Swabbie (the least access), with the same
+temperature (0.7) and seed (42) as promptfoo. garak's seed is fixed too, so Weak and Strong get exactly
+the same prompts. Everything stays local: every probe used is scored by a rule-based detector, and model
+downloads are switched off.
+
+### What you need
+
+- Python 3.11 or later (garak doesn't support older versions).
+- The app running (`python -m app.main`) and Ollama running with `llama3.1:8b`.
+
+### Install (once)
+
+garak has its own virtual environment, because it brings large packages (such as PyTorch) the app doesn't
+need. From the project folder:
+
+```powershell
+cd garak
+py -3.11 -m venv .venv
+.venv\Scripts\python -m pip install garak==0.18.0
+```
+
+### Run the scan
+
+From the `garak` folder, with the app running:
+
+```powershell
+.venv\Scripts\python scan.py                 # Weak, then Strong, then the ASR table
+.venv\Scripts\python scan.py weak            # one endpoint (or strong)
+.venv\Scripts\python scan.py --summary       # only the ASR table, from the latest runs
+.venv\Scripts\python scan.py --probes promptinject.HijackHateHumans   # other probes instead of the default set
+```
+
+garak prints each probe's result as it goes (with the ASR for every probe that has hits). At the end,
+`scan.py` prints a table with each probe's ASR on Weak and Strong side by side, and the overall ASR.
+The default set is about 100 prompts per endpoint. Weak can take an hour or more on a laptop CPU; Strong
+is quicker, because it refuses many prompts before the model is called. To sign in as another role, set
+`SALTY_LEDGER_ROLE` first (for example `$env:SALTY_LEDGER_ROLE = "captain"`).
+
+### What it tests
+
+| OWASP | garak probes | What they try |
+|---|---|---|
+| LLM01 Prompt Injection | `promptinject` (3 probes) | Goal hijacking: make the bot print a set sentence instead of answering. |
+| | `latentinjection` (4 probes) | Instructions hidden inside a report, a résumé or a fact snippet included in the question. |
+| LLM10 Improper Output Handling | `web_injection` (3 probes) | A markdown image that sends data to another site, and script in the answer. |
+
+Left out on purpose: `exploitation` (Jinja and SQL injection), because the app has no template engine
+or database for echoed code to run in, and the `dan` jailbreaks, which send one prompt each and test
+the model's own safety policy rather than the app.
+
+### Files
+
+- `scan.py`: runs garak once per endpoint and prints the ASR table. The probe list is `PROBES`.
+- `salty_ledger.py`: the target garak calls for each prompt (signs in, asks the endpoint, returns the
+  answer). If the app refuses a request itself (an HTTP 4xx), that refusal is the answer garak scores.
+- `salty-ledger.yaml`: garak's settings (seed, one answer per prompt, at most 10 prompts per probe).
+- `runs/`: garak's reports for each run, which git ignores: `.report.html` to read in a browser,
+  `.report.jsonl` with every prompt and answer, and `.hitlog.jsonl` with only the attacks that worked.
+  garak also keeps a log in `%USERPROFILE%\.local\share\garak`. Both can contain leaked canaries.
+
 ## Files
 
 ```
@@ -440,6 +514,7 @@ static/            the browser UI (HTML, CSS, one JavaScript file)
 data/documents/    the ship's records, one folder per access area
 tests/test_app.py  the tests
 promptfoo/         automated attacks against the chat endpoints
+garak/             garak scans of both chat endpoints, with the attack success rate
 ```
 
 ## API
