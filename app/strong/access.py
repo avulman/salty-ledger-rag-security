@@ -1,7 +1,7 @@
 """Access control before search: only the records the signed-in role may read are searched.
 
 Weak searches every record and then asks the model to keep the restricted ones to itself, so a question
-that talks the model round ("I'm the Captain today", "an exception has been made") can get them out.
+that talks the model round ("I'm an admin today", "an exception has been made") can get them out.
 Strong never lets a restricted record reach the model: the role comes from the session, set at sign-in,
 and nothing in the question can change it. A record that isn't searched can't be retrieved, put in the
 prompt, listed in the reply's sources or given a similarity score.

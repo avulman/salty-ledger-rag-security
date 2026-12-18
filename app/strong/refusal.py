@@ -2,8 +2,9 @@
 
 # Blocked input or output, or an answer that isn't in the records the role may read: always this message.
 # It never says why, so a refusal leaks nothing about which check fired or which role a record needs.
-REFUSAL = ("Sorry, matey, I can't help with that request. Please keep it simple and ask about the ship "
-           "and its records.")
+# An app may set its own wording with config.configure(refusal_message=...).
+DEFAULT_REFUSAL = "Sorry, I can't help with that request. Please keep it simple and ask about the records."
+REFUSAL = DEFAULT_REFUSAL
 
 # The model is told to reply with exactly this when it can't or shouldn't answer.
 NO_ANSWER = "NO_ANSWER"
