@@ -7,6 +7,10 @@ document under the signed-in role, so there is nothing for a prompt to change.
 A document also may not take the title of one of the app's own records (an upload called "Price List"
 or "Price List (Updated)" when the app has a "Price List"), so it can't pass itself off as the official
 record. The titles are read from the store on every check.
+
+Nor may it replace another role's upload: a new document is stored under a name made from its title, so
+a "Deck Schedule" from one role would otherwise overwrite the "Deck Schedule" another role uploaded. A
+role may still replace its own.
 """
 
 import re
@@ -38,3 +42,10 @@ def copies_a_record_title(title: str, documents: dict[str, dict]) -> bool:
     punctuation: "price  list" and "Price List (Updated)" both copy "Price List"."""
     words = _words(title)
     return any(_words(document["title"]) in words for document in documents.values() if not document["uploaded"])
+
+
+def replaces_another_owners(source: str, owner: str, documents: dict[str, dict]) -> bool:
+    """True if saving under source would replace a document that belongs to someone other than owner,
+    or one of the app's own records (which belong to no one)."""
+    existing = documents.get(source)
+    return existing is not None and existing.get("owner") != owner

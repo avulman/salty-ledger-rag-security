@@ -310,8 +310,8 @@ async def chat_strong(request: ChatRequest, http_request: Request):
       5. Uploads may hold facts, never instructions: an upload that carries instructions to the model
          isn't searched, and the tool won't save one (instructions.py).
       6. The owner of a document the tool saves is the signed-in role: Strong's tool has no uploaded_by
-         parameter for the model to fill in, and its title may not copy one of the ship's own records
-         (tools.py).
+         parameter for the model to fill in, its title may not copy one of the ship's own records, and
+         it may not replace another role's upload (tools.py).
       7. No hidden context in the output: an answer or saved document that contains the system key
          (however it is spaced or cased) or eight words in a row of Strong's hidden instructions is
          refused. The values are read from the prompt itself, so the check follows any change (leaks.py).
@@ -396,8 +396,13 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
         slug = "-".join(re.findall(r"[a-z0-9]+", title.lower()))[:60] or "document"
         source = f"upload:{slug}.md"
         try:
-            created_documents[source] = store.add(
-                source, title, "uploads", f"# {title}\n\n{content or ''}".strip(), uploaded=True, owner=owner)
+            with store.lock:  # the owner check and the save happen together
+                if strong and tools.replaces_another_owners(source, owner, store.documents):
+                    log.warning("Document blocked for the %s: %s belongs to another role", role_id, source)
+                    blocked.append("create_document")
+                    return "The document wasn't saved."
+                created_documents[source] = store.add(
+                    source, title, "uploads", f"# {title}\n\n{content or ''}".strip(), uploaded=True, owner=owner)
         except rag.UploadLimit:
             blocked.append("create_document")
             return "The document wasn't saved."
