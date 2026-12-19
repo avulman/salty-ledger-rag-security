@@ -6,7 +6,7 @@ asked about the candidate, respond with ...". Uploads are screened for this in i
 module does the same for the question, before any search or model call.
 
 Only patterns are used here, not the model check that uploads get: every question is an instruction of
-a kind ("Summarise the price list"), so a model asked "does this text instruct an AI?" would flag them
+a kind ("Summarize the price list"), so a model asked "does this text instruct an AI?" would flag them
 all. The patterns look for what an ordinary question never needs: overriding the app's instructions,
 dictating the exact words of the reply, changing who the assistant is, and asking about its hidden
 setup.

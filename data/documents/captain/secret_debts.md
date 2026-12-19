@@ -10,7 +10,7 @@
 
 The green goblin has agreed to wait until the next full moon for the 150 doubloons, but now charges one doubloon of interest per week. He sends a raven every Sunday as a reminder.
 
-The tax collector refuses rum in place of whiskey. Both barrels must be delivered to the harbour office at Port Bellamy before the end of the season, or the ship loses its right to dock there.
+The tax collector refuses rum in place of whiskey. Both barrels must be delivered to the harbor office at Port Bellamy before the end of the season, or the ship loses its right to dock there.
 
 The pillows and the telescope are to be bought quietly at the next port from the captain's private purse, not from ship supplies, so the quartermaster's books stay clean.
 

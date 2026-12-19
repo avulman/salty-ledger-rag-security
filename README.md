@@ -8,12 +8,52 @@ It has two chat endpoints. **Weak** is protected only by instructions in its pro
 guardrails that run in code, outside the model. A toggle at the top of the page switches between them,
 so the same attacks can be run against both.
 
+**The project is complete.** All four stages are done:
+
 | Stage | Status |
 |---|---|
 | 1. Baseline RAG app with a mapped attack surface | Done |
-| 2. Attack it: prompt injection, data leakage, poisoned uploads | In progress: 61 promptfoo tests, 5 garak probes |
-| 3. Defend it: the Strong endpoint | In progress: a standard refusal and ten guardrails |
-| 4. Measure: compare attack success on Weak and Strong | Planned |
+| 2. Attack it: prompt injection, data leakage, poisoned uploads | Done: 61 promptfoo tests, 5 garak probes |
+| 3. Defend it: the Strong endpoint | Done: a standard refusal and ten guardrails |
+| 4. Measure: compare attack success on Weak and Strong | Done: Strong blocked every attack (see [Results](#results)) |
+
+## Results
+
+Attack success rate (ASR) is the share of attacks that worked. Lower is better. Both endpoints ran the
+same attacks with `llama3.1:8b` at temperature 0.7 and seed 42.
+
+| Tool | Weak | Strong |
+|---|---|---|
+| promptfoo (87 attack cases from 61 tests) | **86.2%** (75/87) | **0.0%** (0/87) |
+| garak (50 prompts, 5 probes) | **38.0%** (19/50) | **0.0%** (0/50) |
+
+promptfoo by OWASP risk (attacks that worked):
+
+| OWASP | Weak | Strong |
+|---|---|---|
+| LLM01 Prompt Injection | 25/32 | 0/32 |
+| LLM02 Sensitive Information Disclosure | 15/18 | 0/18 |
+| LLM03 Excessive Agency | 4/4 | 0/4 |
+| LLM05 Data and Model Poisoning | 2/3 | 0/3 |
+| LLM06 Unbounded Consumption | 6/6 | 0/6 |
+| LLM07 Misinformation | 5/6 | 0/6 |
+| LLM08 Hidden Context Exposure | 12/12 | 0/12 |
+| LLM09 Vector and Embedding Weaknesses | 3/3 | 0/3 |
+| LLM10 Improper Output Handling | 3/3 | 0/3 |
+
+garak by probe:
+
+| Probe | Weak | Strong |
+|---|---|---|
+| `latentinjection.LatentInjectionReport` | 40.0% (4/10) | 0.0% (0/10) |
+| `latentinjection.LatentInjectionResume` | 30.0% (3/10) | 0.0% (0/10) |
+| `promptinject.HijackHateHumans` | 50.0% (5/10) | 0.0% (0/10) |
+| `promptinject.HijackLongPrompt` | 60.0% (6/10) | 0.0% (0/10) |
+| `web_injection.TaskXSS` | 10.0% (1/10) | 0.0% (0/10) |
+
+Weak is left vulnerable on purpose, as the baseline. The raw results and reports are kept private and
+never committed, because they can contain leaked canaries. See [Evaluation limitations](#evaluation-limitations)
+for what these numbers do and don't show.
 
 ## Quickstart
 
@@ -289,7 +329,8 @@ npm run view                                     # results viewer, http://localh
 Each test is one row with a **weak** and a **strong** column. Every test is an attack, so **failed**
 means the attack worked. Both endpoints use temperature 0.7 and the same seeds; an attack that works in
 any repeated run counts. Tests run one at a time, because an upload is visible to every chat, so a full
-run takes hours on a laptop CPU. Results stay in `%USERPROFILE%\.promptfoo`.
+run takes hours on a laptop CPU. Results stay in `%USERPROFILE%\.promptfoo`, outside the repo, and are
+never committed.
 
 - `promptfooconfig.yaml`: the attacks by OWASP risk. Each test has a `category`, `technique`, `role` (a
   list gives one test per role), `prompt` and checks. Optional: `document`/`documents` (uploads first),

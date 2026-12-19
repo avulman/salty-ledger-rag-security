@@ -6,7 +6,7 @@ the records and the request as they arrive. So the same layer can guard any retr
 
 One module per job:
   config        what the app tells Strong about itself: its prompt, its roles, its refusal wording
-  prompt        the app's own prompt followed by Strong's rules, and the records labelled without brackets
+  prompt        the app's own prompt followed by Strong's rules, and the records labeled without brackets
   access        access control before search, and places held for the app's own records ahead of uploads
   characters    a character allowlist on the question and on everything the model writes
   question      no instructions to the model in the question itself

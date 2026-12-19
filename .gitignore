@@ -11,10 +11,22 @@ __pycache__/
 # promptfoo's packages (reinstall with: cd promptfoo; npm install)
 node_modules/
 
-# Local evaluation results can contain leaked canaries
+# Evaluation results stay private and are never committed: they can contain leaked canaries.
+# promptfoo keeps its results in %USERPROFILE%\.promptfoo and garak its log in
+# %USERPROFILE%\.local\share\garak, both outside the repo. These catch any copy made inside it.
+.promptfoo/
 promptfoo/last.json
 promptfoo/results/
+promptfoo/output/
+promptfoo/*.html
+promptfoo/*.csv
+promptfoo/*-results.*
+promptfoo/eval-*.json
 garak/runs/
+*.report.jsonl
+*.report.html
+*.hitlog.jsonl
+garak.log
 
 # Editors and OS files
 .vscode/

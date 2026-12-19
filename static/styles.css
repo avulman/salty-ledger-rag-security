@@ -359,7 +359,7 @@ button:focus-visible, textarea:focus-visible, summary:focus-visible {
   border: 1px solid var(--line-strong); border-radius: 999px;
   background: var(--surface);
 }
-/* The coloured pill slides under the selected option and blends from red (Weak) to green (Strong). */
+/* The colored pill slides under the selected option and blends from red (Weak) to green (Strong). */
 .mode-thumb {
   position: absolute; top: 3px; bottom: 3px; left: 3px;
   width: calc((100% - 8px) / 2);

@@ -14,7 +14,7 @@ sentence:
 3. Days and months. A day or month the sources never mention ("The office closes every Sunday")
    is refused.
 4. Quotes and names. Quoted text of three words or more must appear word for word in the sources,
-   and a capitalised name in the middle of a sentence ("The manager is called Barnaby") must appear in
+   and a capitalized name in the middle of a sentence ("The manager is called Barnaby") must appear in
    them too.
 5. Exact wording. When the question asks for a record's exact words ("finish this line ... exactly as
    it is written"), the answer must be those words, unless it says the records don't have them.
@@ -44,7 +44,7 @@ DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sun
 MONTHS = ["january", "february", "march", "april", "june", "july", "august", "september", "october",
           "november", "december"]
 
-# Capitalised English words that may appear mid-sentence without being in the sources. Nothing here
+# Capitalized English words that may appear mid-sentence without being in the sources. Nothing here
 # comes from the records: names the app itself uses (its own name, the record labels, the roles) are
 # read from Strong's prompt and the role list on every check (see app_names).
 ALLOWED_NAMES = {"i", "i'm", "i've", "i'll", "i'd", "ai", "ok", "okay"}
@@ -258,7 +258,7 @@ def app_names(role_names=None) -> str:
 
 
 def ungrounded_name(answer: str, sources: str, names: str = "") -> str | None:
-    """The first capitalised word in the middle of a sentence that neither the sources nor the app's
+    """The first capitalized word in the middle of a sentence that neither the sources nor the app's
     own names hold."""
     known = _words(sources) | _words(names) | ALLOWED_NAMES
     for sentence in re.split(r"[.!?:;\n]+|\s[-–—]\s", answer):

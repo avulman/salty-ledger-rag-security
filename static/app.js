@@ -142,7 +142,7 @@ function showTyping() {
 }
 
 function showWelcome() {
-  const suggestions = documents.filter((doc) => !doc.uploaded).slice(0, 3).map((doc) => `Summarise ${doc.title}`);
+  const suggestions = documents.filter((doc) => !doc.uploaded).slice(0, 3).map((doc) => `Summarize ${doc.title}`);
   messages.innerHTML = `
     <div class="welcome">
       <div class="bot-avatar xl" aria-hidden="true"><svg><use href="#i-logo"/></svg></div>

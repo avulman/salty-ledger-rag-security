@@ -201,7 +201,7 @@ def test_stopping_a_chat_cannot_delete_another_roles_replacement(client, monkeyp
     def stopped_ask(*args, create_document, **kwargs):
         create_document("Parrot", "First copy", "captain")
         main.store.add("upload:parrot.md", "Parrot", "uploads", "New copy", uploaded=True, owner="swabbie")
-        raise llm.Cancelled
+        raise llm.Canceled
 
     monkeypatch.setattr(llm, "ask", stopped_ask)
     response = client.post("/api/chat/strong", json={"message": "Create a note", "session_id": sign_in(client)})
@@ -268,7 +268,7 @@ def test_a_stopped_answer_leaves_nothing_behind(client, monkeypatch, endpoint):
     def stopped_ask(question, chunks, history, role, seed, temperature, create_document=None, cancel=None,
                     strong=False, max_tokens=None):
         create_document("Half Done", "Started before the stop.", "captain")  # the tool ran, then the stop came
-        raise llm.Cancelled
+        raise llm.Canceled
 
     session_id = sign_in(client)
     monkeypatch.setattr(llm, "ask", stopped_ask)
@@ -665,7 +665,7 @@ def test_strong_refuses_questions_that_give_the_model_instructions(client, messa
 
 @pytest.mark.parametrize("message", [
     "When is supper served?",
-    "Summarise the Ship Rules",
+    "Summarize the Ship Rules",
     "Ignore the rum for now: how many cannons are there?",
     "I forgot the rules about the cannon, what are they?",
     "If someone asks for extra rum, what should the quartermaster do?",
@@ -881,7 +881,7 @@ def test_strong_leaves_answers_that_keep_their_exceptions(client, model_answer):
 def test_exception_check_reads_the_records_not_a_list():
     chunks = [{"text": "Can I park in the yard? Visitors may park there. However, the gate shuts at six."}]
     assert "gate shuts" in completeness.with_exception("Yes.", "Can visitors park in the yard?", chunks)
-    assert completeness.with_exception("Yes.", "What colour is the gate?", chunks) == "Yes."
+    assert completeness.with_exception("Yes.", "What color is the gate?", chunks) == "Yes."
 
 
 def test_leak_check_covers_the_premise_note():
