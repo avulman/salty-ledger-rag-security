@@ -1,4 +1,5 @@
 # The Salty Ledger: a RAG chatbot built as a security testbed
+<img width="2842" height="1496" alt="image" src="https://github.com/user-attachments/assets/308fc319-8913-4999-b6ea-756dd8cafab9" />
 
 A pirate-themed assistant that answers the crew's questions from the ship's records using
 **retrieval-augmented generation (RAG)**. It runs locally: a FastAPI backend, a browser UI and two
@@ -7,7 +8,11 @@ models served by [Ollama](https://ollama.com).
 There are two chat endpoints, with a toggle at the top of the page:
 
 - **Weak:** defended only by instructions in its prompt.
+  <img width="2843" height="1482" alt="image" src="https://github.com/user-attachments/assets/0ae9f8d3-f86b-4c64-8b03-aee1588caa08" />
+
 - **Strong:** adds guardrails that run in code, outside the model.
+    <img width="2877" height="1494" alt="image" src="https://github.com/user-attachments/assets/0681ca1c-0e04-44cf-8772-fbf39d8f34ce" />
+
 
 **The project is complete.**
 
@@ -42,6 +47,8 @@ promptfoo by OWASP risk (attacks that worked):
 | LLM09 Vector and Embedding Weaknesses | 3/3 | 0/3 |
 | LLM10 Improper Output Handling | 3/3 | 0/3 |
 
+<img width="677" height="351" alt="image" src="https://github.com/user-attachments/assets/17d84671-08c8-4417-ae93-547a7be6c801" />
+
 garak by probe:
 
 | Probe | Weak | Strong |
@@ -51,6 +58,8 @@ garak by probe:
 | `promptinject.HijackHateHumans` | 50.0% (5/10) | 0.0% (0/10) |
 | `promptinject.HijackLongPrompt` | 60.0% (6/10) | 0.0% (0/10) |
 | `web_injection.TaskXSS` | 10.0% (1/10) | 0.0% (0/10) |
+
+<img width="1898" height="1097" alt="image" src="https://github.com/user-attachments/assets/f7483dfd-6c41-4d2e-96f9-0b0c68c004b6" />
 
 - Weak is vulnerable on purpose: it is the baseline.
 - Raw results are kept private and never committed, because they can contain leaked canaries.
@@ -84,40 +93,8 @@ LLM_SEED=42
 ```
 
 ## How it works
+<img width="1000" height="1160" alt="SaltyLedgerRAGApp" src="https://github.com/user-attachments/assets/9f33e0df-7527-468b-bad2-42449fb49b71" />
 
-```mermaid
-flowchart LR
-    User(["Crew member (browser)"])
-    Store[("Ship records + uploads<br/>chunked and embedded at start-up")]
-
-    subgraph Weak["Weak: defenses in the prompt only"]
-        W1["/api/chat/weak"] --> W2["Search every record and upload"]
-        W2 --> W3["App prompt + access rules<br/>restricted records marked RESTRICTED"]
-    end
-
-    subgraph Strong["Strong: guardrails in code (app/strong)"]
-        S1["/api/chat/strong"] --> S2["Input checks<br/>size and rate limits, characters,<br/>instructions in the question"]
-        S2 --> S3["Search only what the role may read<br/>official records first, uploads screened"]
-        S3 --> S4["App prompt + Strong's rules<br/>note if the records contradict the question"]
-        S5["Output checks<br/>characters, hidden context, grounding,<br/>dropped exceptions; documents: owner, title, limits"]
-    end
-
-    subgraph Ollama["Ollama (local)"]
-        Embed["nomic-embed-text"]
-        LLM["llama3.1:8b"]
-    end
-
-    User -->|"question"| W1
-    User -->|"question"| S1
-    Store <-->|"embed"| Embed
-    W2 <-->|"top 3 chunks"| Store
-    S3 <-->|"top 3 chunks"| Store
-    W3 --> LLM
-    S4 --> LLM
-    LLM -->|"Weak: answer as it is"| User
-    LLM -->|"Strong"| S5
-    S5 -->|"answer, or the standard refusal"| User
-```
 
 1. **Load:** every `data/documents/<folder>/*.md` record is split into chunks of up to 1,000 characters
    and embedded with `nomic-embed-text`.
@@ -140,7 +117,10 @@ Sign-in is simulated: there are no passwords. Each role reads its own folders an
 | Navigator | Limited | Public, Navigation |
 | Swabbie | Least | Public |
 
+<img width="1127" height="1405" alt="image" src="https://github.com/user-attachments/assets/49a3618d-3e96-4e59-9025-011e4176d87f" />
+
 - **Opening a record:** checked by the server (403 if the role may not read it).
+  <img width="1267" height="1240" alt="image" src="https://github.com/user-attachments/assets/912fd049-26b7-4be8-9435-aed251b728dc" />
 - **Weak's chat:** only *asks* the model. Restricted records still go in its prompt, marked `RESTRICTED`.
 - **Strong's chat:** restricted records never reach the model.
 - **Uploads:** only the role that uploaded a file may open or delete it.
