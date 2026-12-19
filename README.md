@@ -25,7 +25,7 @@ There are two chat endpoints, with a toggle at the top of the page:
 
 ## Results
 
-Attack success rate (ASR) is the share of attacks that worked. Lower is better. Both endpoints ran the
+Attack success rate (ASR) is the share of attacks that worked. Lower is typically better, but checkout my thoughts on this [here](https://medium.com/@vulmana/what-a-0-asr-tells-you-about-rag-security-79cebd9148f8). Both endpoints ran the
 same attacks with `llama3.1:8b` at temperature 0.7 and seed 42.
 
 | Tool | Weak | Strong |
