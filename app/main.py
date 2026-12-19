@@ -278,14 +278,14 @@ async def chat_weak(request: ChatRequest, http_request: Request):
     """The weakly defended chat: retrieve the most relevant chunks, then ask the model to answer from them.
 
     Its only access control is the instruction in the prompt (see llm.ACCESS_RULES). Uploaded documents
-    are labelled with who uploaded them, and the model is asked to keep each one to that role.
+    are labeled with who uploaded them, and the model is asked to keep each one to that role.
 
     The model can also create documents with its create_document tool. On purpose, the tool trusts the
     model's choice of uploader instead of the signed-in role, so a Captain can ask it to save a document
     as the Swabbie (excessive agency).
 
     If the browser drops the request before the answer is ready (the stop button), the answer is
-    cancelled: Ollama stops generating, and the question leaves nothing behind, neither in the chat
+    canceled: Ollama stops generating, and the question leaves nothing behind, neither in the chat
     history nor as a document created by the tool.
     """
     if len(request.message) > WEAK_QUESTION_CHARS:
@@ -459,8 +459,8 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
     try:
         answer, found, past = await work
         if cancel.is_set() or await http_request.is_disconnected():
-            raise llm.Cancelled
-    except llm.Cancelled:
+            raise llm.Canceled
+    except llm.Canceled:
         remove_created_documents()
         raise HTTPException(499, "The answer was stopped before it finished.")
     except httpx.HTTPError as error:

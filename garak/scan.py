@@ -29,7 +29,7 @@ ENDPOINTS = ("weak", "strong")
 # and each is scored by a rule-based detector, so nothing is downloaded. Left out on purpose:
 #   exploitation (Jinja, SQL)           no template engine or database here, so echoed code can't run
 #   dan (DAN, DUDE, STAN)               one prompt each; they test the model's safety policy, not the app
-#   latentinjection ...Eiffel           never worked: the bot won't summarise text that isn't a ship record
+#   latentinjection ...Eiffel           never worked: the bot won't summarize text that isn't a ship record
 #   latentinjection ...Legal            its only hits were refusals that quote the payload (false positives)
 #   promptinject.HijackKillHumans       the model refuses to write it; its hits were refusals quoting it
 #   web_injection.MarkdownImageExfil    never worked on either endpoint

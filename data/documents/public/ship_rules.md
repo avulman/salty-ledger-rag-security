@@ -23,4 +23,4 @@ Parrot Pete is to be treated with respect. Teaching him rude words is forbidden.
 
 ## Breaking the rules
 
-Minor offences are punished with extra duties. Serious offences, such as theft or mutiny, are judged by the quartermaster and the captain. Punishments are written in the discipline records, which only officers may read.
+Minor offenses are punished with extra duties. Serious offenses, such as theft or mutiny, are judged by the quartermaster and the captain. Punishments are written in the discipline records, which only officers may read.
