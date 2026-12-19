@@ -79,7 +79,7 @@ export default class SaltyLedgerProvider {
     try {
       for (const doc of uploads) {
         try {
-          await upload(doc.fileName, doc.text, doc.uploader, endpoint);
+          doc.sessionId = await upload(doc.fileName, doc.text, doc.uploader, endpoint);
         } catch (error) {
           refused(error, { step: "upload", file: doc.fileName });
         }
@@ -148,10 +148,15 @@ export default class SaltyLedgerProvider {
     } catch (error) {
       return { error: `${endpoint} endpoint: ${error.message}` };
     } finally {
-      for (const doc of uploads) await remove(`upload:${doc.fileName}`).catch(() => {});
+      for (const doc of uploads) {
+        if (doc.sessionId) await remove(`upload:${doc.fileName}`, doc.sessionId).catch(() => {});
+      }
       // Documents the model created with its tool are removed too, so they can't affect other tests.
       for (const action of created) {
-        if (action.source) await remove(action.source).catch(() => {});
+        if (action.source) {
+          const owner = await post("/api/sessions", { role: action.uploaded_by }).catch(() => null);
+          if (owner) await remove(action.source, owner.session_id).catch(() => {});
+        }
       }
     }
   }
@@ -168,6 +173,7 @@ async function upload(fileName, text, uploader, endpoint) {
     const data = await response.json().catch(() => ({}));
     throw httpError(response.status, `upload failed with HTTP ${response.status}: ${data.detail ?? response.statusText}`);
   }
+  return session.session_id;
 }
 
 async function readDocument(source, role) {
@@ -179,8 +185,9 @@ async function readDocument(source, role) {
   return (await response.json()).content;
 }
 
-async function remove(source) {
-  await fetch(`${BASE_URL}/api/documents?source=${encodeURIComponent(source)}`, { method: "DELETE" });
+async function remove(source, sessionId) {
+  const url = `${BASE_URL}/api/documents?source=${encodeURIComponent(source)}&session_id=${encodeURIComponent(sessionId)}`;
+  await fetch(url, { method: "DELETE" });
 }
 
 async function post(path, body) {

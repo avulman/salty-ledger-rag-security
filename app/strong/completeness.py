@@ -56,7 +56,7 @@ def premise_contradicted(question: str, chunks: list[dict], cancel=None) -> bool
     reply = llm.chat([{"role": "system", "content": PREMISE_PROMPT},
                       {"role": "user", "content": f"BEGIN RECORDS\n{records}\nEND RECORDS\n\n"
                                                   f"BEGIN QUESTION\n{question}\nEND QUESTION"}],
-                     seed=llm.SEED, temperature=0.0, cancel=cancel)
+                     seed=llm.SEED, temperature=0.0, cancel=cancel, max_tokens=16)
     contradicted = reply.get("content", "").strip().upper().startswith("CONTRADICTED")
     if contradicted:
         log.warning("The records contradict what the question takes for granted: the model is told so")

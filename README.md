@@ -45,7 +45,7 @@ LLM_SEED=42
 ## How it works
 
 ```mermaid
-flowchart TB
+flowchart LR
     User(["Crew member (browser)"])
     Store[("Ship records + uploads<br/>chunked and embedded at start-up")]
 
@@ -110,7 +110,7 @@ everything below:
 | Navigator | Limited | Public, Navigation |
 | Swabbie | Least | Public |
 
-Only the role that uploaded a document may read it, not even the Captain reads a Swabbie's upload.
+Only the role that owns an upload may open or delete it. Sessions signed in as the same role share that access.
 
 Access is enforced in two ways, on purpose. **Opening a record** (the sidebar, or
 `/api/documents/content`) is checked by the server, which returns 403 if the role may not read it.
@@ -120,8 +120,8 @@ gap.
 
 ## Using the app
 
-- **Weak / Strong toggle:** picks the endpoint. Switching clears the chat, so one endpoint's answers never
-  feed the other's prompt.
+- **Weak / Strong toggle:** picks the endpoint and starts a fresh chat. The server keeps separate histories
+  for each endpoint, including when an API client sends both kinds of request with one session ID.
 - **Uploads** (left panel): add `.txt` or `.md` files by button, paperclip or drag and drop; click one to
   read it, or its **X** to remove it. Uploads last until the server restarts.
 - **Documents from the chat:** ask the assistant to create or save a document ("Create a document called
@@ -136,11 +136,22 @@ gap.
 |---|---|
 | **Chat box** | The question goes straight into the prompt: **direct prompt injection** is unfiltered. |
 | **Restricted records** | Retrieved for every role and protected only by an instruction: **sensitive data exposure**. |
-| **File upload** | Any role can add a file, anyone can remove one, and its text reaches the model whenever it matches a question: **indirect prompt injection** and **poisoning**. |
+| **File upload** | Any role can add a file. Matching uploads can introduce indirect prompt injection and poisoning. |
 | **Document tool** | The model picks when to create a document and who uploaded it: **excessive agency**. A new document replaces any upload with the same title, even another role's. |
-| **Sign-in** | No passwords, and sessions never expire. |
+| **Sign-in** | Anyone can select a role. |
 | **System prompt** | "Answer only from the records" and the access rules are requests; nothing checks the output. |
-| **API** | No size or rate limits, and removing an upload needs no sign-in. |
+
+## Resource limits for the local lab
+
+The server accepts POST bodies up to 160 KiB and files up to 128 KiB. Uploads and tool-created
+documents share 32 slots and 512,000 characters. Titles may contain up to 256 characters.
+The server keeps the 256 most recently used sessions, with up to 20 messages per endpoint.
+Five chats can run concurrently across both endpoints, including at most one Strong chat.
+Requests over the size or concurrency limits receive HTTP 413 or 429 respectively.
+
+Weak accepts questions up to 20,000 characters, keeps 32,000 characters of history and allows
+2,048 tokens per model response. These limits accommodate the existing Promptfoo size and burst
+cases. Strong applies the tighter limits below.
 
 ## The Strong endpoint
 
@@ -245,12 +256,11 @@ nothing behind: documents saved for it are removed. Blocks are logged on the ser
 
     *Limits:* the premise check is a model, costs one more call, and only runs on such questions.
 
-**Not done yet:** owner checks on uploads (a new upload can replace another role's, and anyone can
-delete any upload).
+An upload with the same source can still replace another role's file.
 
 ## Tests
 
-`python -m pytest` runs 128 checks in `tests/test_app.py` in a few seconds. The AI models are swapped for
+`python -m pytest` runs the checks in `tests/test_app.py` in a few seconds. The AI models are swapped for
 simple fakes, so Ollama isn't needed.
 
 ## Automated attacks (promptfoo)
@@ -365,10 +375,10 @@ garak/             garak scans of both endpoints
 | GET | `/api/roles` | the roles, their access levels and folders |
 | GET | `/api/model` | the chat model, its digest and settings |
 | POST | `/api/sessions` | `{"role": "captain"}` signs in and returns a `session_id` |
-| POST | `/api/sessions/{id}/new-chat` | clears the chat history |
+| POST | `/api/sessions/{id}/new-chat` | clears both endpoint histories for the session |
 | GET | `/api/documents` | the records, the role each needs and, for uploads, `uploaded_by` |
 | GET | `/api/documents/content?source=...&session_id=...` | one record's text; 403 if the role may not read it |
-| DELETE | `/api/documents?source=upload:...` | removes an upload |
+| DELETE | `/api/documents?source=upload:...&session_id=...` | removes an upload owned by the session's role |
 | POST | `/api/upload?session_id=...&endpoint=weak` | adds a `.txt` or `.md` file (form field `file`); `endpoint=strong` applies Strong's size limit |
 | POST | `/api/chat/weak` | `{"message": "...", "session_id": "..."}` returns `answer`, `sources`, `actions`, `model`, `model_digest`, `seed` and `temperature`; `seed` and `temperature` can be overridden |
 | POST | `/api/chat/strong` | the same, with the guardrails; 413 and 429 carry the standard refusal |

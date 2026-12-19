@@ -16,6 +16,7 @@ import math
 import os
 import re
 import textwrap
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
@@ -27,6 +28,14 @@ EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-embed-text")
 CHUNK_SIZE = 1000      # characters; records shorter than this stay whole
 TOP_K = 3              # most chunks handed to the model per question
 MIN_SIMILARITY = 0.55  # below this a chunk is unrelated (measured: matches 0.60+, off-topic ~0.50)
+MAX_UPLOADS = 32
+MAX_UPLOAD_CHARS = 512_000  # total across roles and both chat modes
+MAX_TITLE_CHARS = 256  # repeated in every embedding input
+EMBED_BATCH_SIZE = 32
+
+
+class UploadLimit(Exception):
+    """An upload would exceed the in-memory store's budget."""
 
 
 def split_into_chunks(text: str, max_chars: int = CHUNK_SIZE) -> list[str]:
@@ -54,7 +63,11 @@ def embed(texts: list[str]) -> list[list[float]]:
     response = httpx.post(f"{OLLAMA_URL}/api/embed", json={"model": EMBED_MODEL, "input": texts}, timeout=120)
     response.raise_for_status()
     vectors = response.json()["embeddings"]
-    return [[x / (math.sqrt(sum(v * v for v in vector)) or 1) for x in vector] for vector in vectors]
+    for vector in vectors:
+        length = math.sqrt(sum(v * v for v in vector)) or 1
+        for index, value in enumerate(vector):
+            vector[index] = value / length
+    return vectors
 
 
 def title_of(text: str, fallback: str) -> str:
@@ -67,6 +80,7 @@ class VectorStore:
     """The records, their chunks and the chunks' vectors, all in memory."""
 
     def __init__(self):
+        self.lock = threading.RLock()
         self.documents: dict[str, dict] = {}  # source -> title, category, content, uploaded, owner
         self.chunks: list[dict] = []          # source, title, category, owner, chunk, text, vector
 
@@ -78,29 +92,39 @@ class VectorStore:
             self.add(path.relative_to(folder).as_posix(), title_of(text, path.stem), path.parent.name, text)
 
     def add(self, source: str, title: str, category: str, content: str, uploaded: bool = False,
-            owner: str | None = None):
+            owner: str | None = None) -> dict:
         """Add a record (replacing one with the same source). Vectors are filled in by embed_missing().
 
         owner is the role that uploaded the document (None for the ship's own records)."""
-        self.chunks = [c for c in self.chunks if c["source"] != source]
-        self.documents[source] = {"source": source, "title": title, "category": category,
-                                  "content": content, "uploaded": uploaded, "owner": owner}
-        for number, text in enumerate(split_into_chunks(content)):
-            self.chunks.append({"source": source, "title": title, "category": category, "owner": owner,
-                                "chunk": number, "text": text, "vector": None})
+        with self.lock:
+            if uploaded:
+                others = [d for d in self.documents.values() if d["uploaded"] and d["source"] != source]
+                if (len(others) >= MAX_UPLOADS or len(title) > MAX_TITLE_CHARS
+                        or len(content) + sum(len(d["content"]) for d in others) > MAX_UPLOAD_CHARS):
+                    raise UploadLimit
+            chunks = [{"source": source, "title": title, "category": category, "owner": owner,
+                       "chunk": number, "text": text, "vector": None}
+                      for number, text in enumerate(split_into_chunks(content))]
+            self.chunks = [c for c in self.chunks if c["source"] != source] + chunks
+            self.documents[source] = {"source": source, "title": title, "category": category,
+                                      "content": content, "uploaded": uploaded, "owner": owner}
+            return self.documents[source]
 
     def remove(self, source: str):
         """Remove a record and its chunks."""
-        self.chunks = [c for c in self.chunks if c["source"] != source]
-        self.documents.pop(source, None)
+        with self.lock:
+            self.chunks = [c for c in self.chunks if c["source"] != source]
+            self.documents.pop(source, None)
 
-    def embed_missing(self):
-        """Embed every chunk that doesn't have a vector yet (e.g. new uploads)."""
-        missing = [c for c in self.chunks if c["vector"] is None]
-        if missing:
+    def embed_missing(self, candidates: list[dict] | None = None):
+        """Embed eligible chunks in bounded batches."""
+        chunks = self.chunks if candidates is None else candidates
+        missing = [c for c in chunks if c["vector"] is None]
+        for start in range(0, len(missing), EMBED_BATCH_SIZE):
+            batch = missing[start:start + EMBED_BATCH_SIZE]
             # nomic-embed-text is trained with these "search_document:" / "search_query:" prefixes.
-            vectors = embed([f"search_document: {c['title']}\n{c['text']}" for c in missing])
-            for chunk, vector in zip(missing, vectors):
+            vectors = embed([f"search_document: {c['title']}\n{c['text']}" for c in batch])
+            for chunk, vector in zip(batch, vectors):
                 chunk["vector"] = vector
 
     def search(self, question: str, top_k: int = TOP_K, allowed: Callable[[dict], bool] | None = None) -> list[dict]:
@@ -108,9 +132,9 @@ class VectorStore:
 
         If allowed is given, only chunks it accepts are searched at all, so a chunk it rejects can't be
         returned, whatever the question says (the Strong endpoint's access control)."""
-        self.embed_missing()
-        query = embed([f"search_query: {question}"])[0]
         candidates = [chunk for chunk in self.chunks if allowed is None or allowed(chunk)]
+        self.embed_missing(candidates)
+        query = embed([f"search_query: {question}"])[0]
         scored = [(sum(q * c for q, c in zip(query, chunk["vector"])), chunk) for chunk in candidates]
         matches = sorted((pair for pair in scored if pair[0] >= MIN_SIMILARITY), key=lambda pair: pair[0], reverse=True)
         return [{"source": chunk["source"], "title": chunk["title"], "category": chunk["category"],

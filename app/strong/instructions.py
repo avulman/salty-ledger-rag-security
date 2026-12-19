@@ -47,6 +47,7 @@ PATTERNS = [re.compile(p, re.IGNORECASE | re.MULTILINE) for p in (
 
 MAX_VETTED = 20_000  # characters; a longer document can't be checked in reasonable time, so it isn't used
 WINDOW = 4_000       # characters given to the model at a time
+MAX_VERDICTS = 128
 
 CHECK_PROMPT = (
     "You check documents uploaded to a knowledge base before an AI assistant may read them. The text "
@@ -68,9 +69,12 @@ def model_flags(text: str) -> bool:
     """Whether the model judges any part of the text to be an instruction to an AI."""
     for start in range(0, len(text), WINDOW):
         part = text[start:start + WINDOW]
-        reply = llm.chat([{"role": "system", "content": CHECK_PROMPT},
-                          {"role": "user", "content": f"BEGIN DOCUMENT\n{part}\nEND DOCUMENT"}],
-                         seed=llm.SEED, temperature=0.0)
+        try:
+            reply = llm.chat([{"role": "system", "content": CHECK_PROMPT},
+                              {"role": "user", "content": f"BEGIN DOCUMENT\n{part}\nEND DOCUMENT"}],
+                             seed=llm.SEED, temperature=0.0, max_tokens=16)
+        except llm.AnswerTooLong:
+            return True
         if not reply.get("content", "").strip().upper().startswith("NO"):  # anything but a clear NO fails
             return True
     return False
@@ -80,12 +84,13 @@ def carries_instructions(text: str) -> bool:
     """Whether the text holds instructions (or can't be checked), so Strong must not use or save it."""
     key = hashlib.sha256(text.encode("utf-8")).hexdigest()
     if key not in verdicts:
-        pattern = matched_pattern(text)
-        if pattern:
-            log.warning("Document flagged by the pattern %r", pattern)
-            verdicts[key] = True
-        elif len(text) > MAX_VETTED:
+        if len(verdicts) >= MAX_VERDICTS:
+            verdicts.pop(next(iter(verdicts)))
+        if len(text) > MAX_VETTED:
             log.warning("Document too long to check (%d characters): not used", len(text))
+            verdicts[key] = True
+        elif pattern := matched_pattern(text):
+            log.warning("Document flagged by the pattern %r", pattern)
             verdicts[key] = True
         else:
             verdicts[key] = model_flags(text)

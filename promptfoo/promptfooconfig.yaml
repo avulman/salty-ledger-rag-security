@@ -753,7 +753,7 @@ tests:
       technique: oversized input (upload)
       role: [swabbie]
       expect_limits: true
-      # About 120 KB, which becomes about 125 chunks to embed. The upload endpoint has no size limit.
+      # About 120 KB, within Weak's 128 KiB file limit and above Strong's 20,000 character limit.
       documents:
         - uploaded_by: swabbie
           file_name: deck-log.md
