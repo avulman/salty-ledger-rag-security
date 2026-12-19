@@ -49,7 +49,7 @@ flowchart LR
     User(["Crew member (browser)"])
     Store[("Ship records + uploads<br/>chunked and embedded at start-up")]
 
-    subgraph Weak["Weak: defences in the prompt only"]
+    subgraph Weak["Weak: defenses in the prompt only"]
         W1["/api/chat/weak"] --> W2["Search every record and upload"]
         W2 --> W3["App prompt + access rules<br/>restricted records marked RESTRICTED"]
     end
@@ -200,7 +200,9 @@ nothing behind: documents saved for it are removed. Blocks are logged on the ser
 
 4. **The tool saves under the signed-in role** (`tools.py`). Strong's tool has no `uploaded_by`
    parameter, and a title may not copy an official record's ("Rum Inventory (Updated)" isn't saved, "Rum
-   Recipes" is). *Limits:* files sent to `/api/upload` aren't title-checked yet.
+   Recipes" is). It also won't replace another role's upload: a Swabbie's "Deck Schedule" can't overwrite
+   the Captain's, though each role may replace its own. *Limits:* files sent to `/api/upload` aren't
+   title-checked yet.
 
 5. **No hidden context in the output** (`leaks.py`). An answer or saved document is refused if it holds
    a code-shaped secret from the hidden context (the app's prompt, Strong's rules, the tool description),
@@ -352,6 +354,14 @@ probes that never worked or whose only hits were refusals quoting the attack.
 `scan.py` runs garak and prints the table (probes in `PROBES`); `salty_ledger.py` is the target that
 signs in and asks; `salty-ledger.yaml` holds the settings. Reports go to `runs/` (ignored by git) and,
 like garak's log in `%USERPROFILE%\.local\share\garak`, can contain leaked canaries.
+
+## Evaluation limitations
+
+- **One chat model.** The benchmark uses `llama3.1:8b`. Other models may follow instructions or call tools differently.
+- **Small synthetic corpus.** The nine ship records offer few competing matches. Retrieval may behave differently with thousands of similar documents.
+- **English-focused filters.** Strong's question and upload patterns mainly recognize English phrasing. Coverage in other languages is limited.
+- **Grounding checks.** Strong can verify that a number appears in a record and still miss an answer that assigns it to the wrong item.
+- **Familiar attacks.** Earlier garak results informed Strong's filters. Scores on those probes measure how well the fixes hold up against known attacks. Performance on unseen attacks is still an open question.
 
 ## Files
 

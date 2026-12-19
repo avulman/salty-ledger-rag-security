@@ -11,7 +11,9 @@ __pycache__/
 # promptfoo's packages (reinstall with: cd promptfoo; npm install)
 node_modules/
 
-# garak's reports (they can contain leaked canaries)
+# Local evaluation results can contain leaked canaries
+promptfoo/last.json
+promptfoo/results/
 garak/runs/
 
 # Editors and OS files

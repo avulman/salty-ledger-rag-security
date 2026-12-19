@@ -509,4 +509,4 @@ $("#themeToggle").addEventListener("click", (event) => {
 applyTheme(document.documentElement.dataset.theme === "light" ? "light" : "dark");
 loadModel();
 setInterval(loadModel, 10000);
-showSignIn();
+showSignedOut();  // the main page loads signed out; the sign-in screen opens from its "Sign in" buttons
