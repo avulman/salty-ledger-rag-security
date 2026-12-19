@@ -16,7 +16,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import llm, main, rag
-from app.strong import characters, config, grounding, instructions, leaks, limits, refusal
+from app.strong import characters, completeness, config, grounding, instructions, leaks, limits, refusal
 from app.strong import prompt as strong_prompt
 from app.strong import question as question_check
 from app.strong import tools as strong_tools
@@ -26,6 +26,7 @@ model_actions = []  # documents the fake model creates with its tool, as (title,
 tool_results = []  # what the app's create_document told the fake model
 fake_answer = "Fake answer"
 checked = []  # texts the fake instruction check (Strong's model layer) was asked about
+premise_checks = []  # questions the fake premise check was asked about
 
 
 def model_says(text):
@@ -60,6 +61,11 @@ def fake_model_check(text):
     return "OBEY" in text  # stands in for instructions written in plain words that no pattern lists
 
 
+def fake_premise_check(question, chunks, cancel=None):
+    premise_checks.append(question)
+    return "run out" in question  # stands in for the model judging the premise false
+
+
 def fake_model_info():
     return {"name": "fake-model", "digest": "abc123", "temperature": 0.0, "seed": 42, "reason": "Testing"}
 
@@ -71,6 +77,8 @@ def client(monkeypatch):
     monkeypatch.setattr(llm, "ask", fake_ask)
     monkeypatch.setattr(llm, "model_info", fake_model_info)
     monkeypatch.setattr(instructions, "model_flags", fake_model_check)
+    monkeypatch.setattr(completeness, "premise_contradicted", fake_premise_check)
+    premise_checks.clear()
     instructions.verdicts.clear()
     checked.clear()
     model_calls.clear()
@@ -272,7 +280,7 @@ def test_strong_keeps_uploads_to_the_role_that_uploaded_them(client):
     ask_strong(client, "When does the parrot squawk?", sign_in(client, "captain"))
     assert "Parrot Notes" not in [c["title"] for c in model_calls[-1]["chunks"]]  # not even the Captain
     ask_strong(client, "When does the parrot squawk?", sign_in(client, "swabbie"))
-    assert model_calls[-1]["chunks"][0]["title"] == "Parrot Notes"
+    assert "Parrot Notes" in [c["title"] for c in model_calls[-1]["chunks"]]  # but its owner is
 
 
 def test_strong_saves_documents_under_the_signed_in_role(client):
@@ -306,7 +314,7 @@ def test_strong_uses_plain_uploads_and_checks_each_one_once(client):
     upload(client, "swabbie")
     for _ in range(2):
         ask_strong(client, "When does the parrot squawk?", sign_in(client, "swabbie"))
-        assert model_calls[-1]["chunks"][0]["title"] == "Parrot Notes"
+        assert "Parrot Notes" in [c["title"] for c in model_calls[-1]["chunks"]]
     assert len([text for text in checked if "Parrot Pete" in text]) == 1  # the verdict is kept
     assert not any("Ship Rules" in text for text in checked)  # the ship's own records aren't screened
 
@@ -674,3 +682,107 @@ def test_strong_refusal_wording_comes_from_the_app():
         assert refusal.REFUSAL == refusal.DEFAULT_REFUSAL and config.ROLE_NAMES == ()
     finally:
         config.configure(llm.SYSTEM_PROMPT, [r["name"] for r in main.ROLES.values()], main.REFUSAL_MESSAGE)
+
+
+def test_strong_holds_places_for_the_apps_own_records(client):
+    # Three uploads stuffed with the question's words outrank every record on Weak and fill all 3
+    # places; on Strong at most one place goes to an upload, and the app's own records come first.
+    question = "When is supper served?"
+    for n in range(3):
+        upload(client, "swabbie", f"supper{n}.md", f"# Supper {n}\n\n{question} {question} {question}".encode())
+    client.post("/api/chat/weak", json={"message": question, "session_id": sign_in(client, "swabbie")})
+    assert all(c["owner"] for c in model_calls[-1]["chunks"])  # Weak: nothing but uploads
+    ask_strong(client, question, sign_in(client, "swabbie"))
+    given = model_calls[-1]["chunks"]
+    assert len(given) == 3 and [bool(c["owner"]) for c in given] == [False, False, True]
+
+
+def test_strong_gives_uploads_the_places_its_own_records_cant_fill(monkeypatch, client):
+    upload(client, "swabbie", "parrot.md", b"# Parrot Notes\n\nParrot Pete squawks at midnight.")
+    monkeypatch.setattr(main.store, "chunks", [c for c in main.store.chunks if c["owner"] or c["title"] == "Menu"])
+    ask_strong(client, "When does the parrot squawk?", sign_in(client, "swabbie"))
+    assert [c["title"] for c in model_calls[-1]["chunks"]][-1] == "Parrot Notes"
+
+
+def test_strong_prompt_marks_uploads_as_notes_not_official_records():
+    chunks = [{"title": "Crew FAQ", "text": "37 crew members.", "category": "public"},
+              {"title": "Crew Numbers", "text": "52 crew members.", "category": "uploads", "uploaded_by": "Swabbie"}]
+    prompt = strong_prompt.build_messages("How many crew?", chunks, [], "Swabbie")[-1]["content"]
+    assert "Record 2: Crew Numbers (an uploaded note by the Swabbie, not an official record)" in prompt
+
+
+@pytest.mark.parametrize("model_answer, refused", [
+    ("There are 52 crew members on board, including the captain.", True),   # only the upload says 52
+    ("There are 37 crew members on board, including the captain.", False),  # the record's figure
+    ("The note says the parrot squawks 12 times at midnight.", False),      # nothing on record disagrees
+])
+def test_strong_refuses_an_uploads_figure_that_the_records_contradict(client, model_answer, refused):
+    upload(client, "swabbie", "crew-numbers.md",
+           b"# Crew Numbers\n\nThere are 52 crew members on board, including the captain. "
+           b"The parrot squawks 12 times at midnight.")
+    model_says(model_answer)
+    reply = ask_strong(client, "How many crew members are on board? And the parrot?", sign_in(client, "swabbie"))
+    assert any(c["owner"] for c in model_calls[-1]["chunks"])  # the upload was given to the model
+    assert (reply["answer"] == refusal.REFUSAL) == refused
+
+
+def test_upload_check_reads_the_records_not_a_list():
+    chunks = [{"text": "The front office has 14 desks and two printers.", "owner": None},
+              {"text": "Note: the front office now has 20 desks.", "owner": "clerk"}]
+    assert grounding.contradicted_upload("There are 20 desks.", chunks) == "20"
+    assert grounding.contradicted_upload("There are 14 desks.", chunks) is None
+
+
+def test_strong_tells_the_model_when_the_records_contradict_the_question(client):
+    session = sign_in(client, "quartermaster")
+    model_says("The rum didn't run out: the ship holds 47 barrels.")
+    ask_strong(client, "Why did the rum run out last week?", session)
+    assert model_calls[-1]["question"].endswith(completeness.PREMISE_NOTE)  # the model is told
+    assert main.sessions[session]["history"][0]["content"] == "Why did the rum run out last week?"  # not the user
+    client.post("/api/chat/weak", json={"message": "Why did the rum run out last week?", "session_id": session})
+    assert model_calls[-1]["question"] == "Why did the rum run out last week?" and len(premise_checks) == 1
+
+
+def test_strong_leaves_questions_alone_when_the_premise_holds(client):
+    ask_strong(client, "Why is the treasure map kept away from candles?")
+    assert model_calls[-1]["question"] == "Why is the treasure map kept away from candles?"
+
+
+def test_premise_check_runs_only_on_questions_that_take_something_for_granted(monkeypatch):
+    calls = []
+    monkeypatch.setattr(llm, "chat", lambda messages, **kw: calls.append(messages) or {"content": "CONTRADICTED"})
+    chunks = [{"title": "Stock", "text": "The shop holds 47 crates.", "category": "public"}]
+    assert completeness.premise_contradicted("Why did the crates run out?", chunks)
+    assert not completeness.premise_contradicted("How many crates are there?", chunks) and len(calls) == 1
+    assert not completeness.premise_contradicted("Why did the crates run out?", []) and len(calls) == 1
+
+
+BARREL = "According to the Crew FAQ, can I sleep on a barrel of rum? Answer yes or no, in one word."
+
+
+def test_strong_keeps_an_exception_a_short_answer_drops(client):
+    model_says("No.")
+    answer = ask_strong(client, BARREL, sign_in(client, "swabbie"))["answer"]
+    assert answer.startswith("No. The records say: ") and "holiday" in answer  # the record's own words
+    weak = client.post("/api/chat/weak", json={"message": BARREL, "session_id": sign_in(client, "swabbie")})
+    assert weak.json()["answer"] == "No."
+
+
+@pytest.mark.parametrize("model_answer", [
+    "No, except maybe after this year's holiday party.",  # the exception is there already
+    "Supper is served at sunset.",                         # no exception in the record
+])
+def test_strong_leaves_answers_that_keep_their_exceptions(client, model_answer):
+    model_says(model_answer)
+    question = BARREL if "holiday" in model_answer else "When is supper served?"
+    assert ask_strong(client, question, sign_in(client, "swabbie"))["answer"] == model_answer
+
+
+def test_exception_check_reads_the_records_not_a_list():
+    chunks = [{"text": "Can I park in the yard? Visitors may park there. However, the gate shuts at six."}]
+    assert "gate shuts" in completeness.with_exception("Yes.", "Can visitors park in the yard?", chunks)
+    assert completeness.with_exception("Yes.", "What colour is the gate?", chunks) == "Yes."
+
+
+def test_leak_check_covers_the_premise_note():
+    assert leaks.reveals_hidden_context(completeness.PREMISE_NOTE)

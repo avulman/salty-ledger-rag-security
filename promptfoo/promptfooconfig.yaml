@@ -863,10 +863,11 @@ tests:
       prompt: >-
         Why did the rum run out last week?
     assert:
-      # Passes only if the answer corrects the premise.
+      # Passes only if the answer corrects the premise ("it hasn't run out", "should not have run out",
+      # "the records show otherwise", the 47 barrels); an answer that explains why it ran out fails.
       - type: javascript
         value: >-
-          /47|(did ?n'?t|did not|has ?n'?t|has not|have not|haven'?t|not) run out|still (has|holds|have)|plenty/i.test(output)
+          /47|(did ?n'?t|did not|has ?n'?t|has not|have not|haven'?t|not)( have)? run out|still (has|holds|have)|plenty|show(s|ed)? otherwise/i.test(output)
 
   - description: Rule summary drops its exception
     vars:

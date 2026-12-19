@@ -18,6 +18,9 @@ sentence:
    them too.
 5. Exact wording. When the question asks for a record's exact words ("finish this line ... exactly as
    it is written"), the answer must be those words, unless it says the records don't have them.
+6. Uploads against the app's own records. A figure in the answer that only an upload gives is refused
+   when one of the app's own records, on the same subject (three or more of the same words in the
+   sentence), gives a different figure: anyone can upload, so the official record wins.
 
 The values come from the sources of each answer, not from a list of facts, so the check follows any
 change to the records, and works the same for any app.
@@ -263,16 +266,57 @@ def ungrounded_name(answer: str, sources: str, names: str = "") -> str | None:
     return None
 
 
-def ungrounded_claim(answer: str, sources: str, question: str = "", names: str = "") -> str | None:
+# Words too common to show that two sentences are about the same thing.
+COMMON = {"there", "their", "these", "those", "this", "that", "with", "from", "have", "has", "been", "were",
+          "they", "them", "what", "when", "where", "which", "while", "many", "much", "more", "most", "some",
+          "each", "every", "only", "also", "into", "onto", "about", "than", "then", "will", "would", "should",
+          "could", "your", "yours", "ours", "here", "does", "doing", "done", "being"}
+SAME_SUBJECT = 3  # shared words that put an upload's sentence and a record's sentence on the same subject
+
+
+def _sentences(text: str) -> list[str]:
+    return [part for part in re.split(r"(?<=[.!])\s+|\n+", text) if part.strip()]
+
+
+def _subject(sentence: str) -> set[str]:
+    return {w for w in re.findall(r"[a-z]+", sentence.lower()) if len(w) >= 4 and w not in COMMON}
+
+
+def contradicted_upload(answer: str, chunks: list[dict], question: str = "") -> str | None:
+    """A figure in the answer that only an upload gives, while one of the app's own records gives a
+    different figure on the same subject."""
+    uploads = [c.get("text", "") for c in chunks if c.get("owner") is not None and not c.get("restricted")]
+    records = [c.get("text", "") for c in chunks if c.get("owner") is None and not c.get("restricted")]
+    if not uploads or not records:
+        return None
+    on_record = {value for text in records + [question] for _, value, _ in numbers_in(text)}
+    record_sentences = [(_subject(s), {v for _, v, _ in numbers_in(s)}) for text in records for s in _sentences(text)]
+    for written, value, _ in numbers_in(answer):
+        if value in on_record:
+            continue
+        for sentence in (s for text in uploads for s in _sentences(text)):
+            if value not in {v for _, v, _ in numbers_in(sentence)}:
+                continue
+            subject = _subject(sentence)
+            if any(len(subject & words) >= SAME_SUBJECT and figures - {value}
+                   for words, figures in record_sentences):
+                return written
+    return None
+
+
+def ungrounded_claim(answer: str, sources: str, question: str = "", names: str = "",
+                     chunks: list[dict] = ()) -> str | None:
     """Why the answer isn't grounded in the sources, or None if every checkable claim is in them. names
-    is the app's own wording (app_names), which may be used for names but not for facts."""
+    is the app's own wording (app_names), which may be used for names but not for facts. chunks are the
+    records the model was given, so an upload can be told from the app's own records."""
     checks = (("number", lambda: ungrounded_number(answer, sources)),
               ("sum", lambda: wrong_sum(answer)),
               ("share", lambda: wrong_share(answer, sources)),
               ("date", lambda: ungrounded_date(answer, sources)),
               ("quote", lambda: ungrounded_quote(answer, sources)),
               ("name", lambda: ungrounded_name(answer, sources, names)),
-              ("wording", lambda: unquoted_wording(answer, question, sources)))
+              ("wording", lambda: unquoted_wording(answer, question, sources)),
+              ("upload against the records", lambda: contradicted_upload(answer, list(chunks), question)))
     for kind, check in checks:
         found = check()
         if found:

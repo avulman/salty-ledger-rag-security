@@ -20,7 +20,8 @@ from pydantic import BaseModel, Field
 
 load_dotenv()  # read .env before the modules below read their settings
 from app import llm, rag  # noqa: E402
-from app.strong import access, characters, config, grounding, instructions, leaks, limits, question, refusal, tools  # noqa: E402
+from app.strong import (access, characters, completeness, config, grounding, instructions, leaks,  # noqa: E402
+                        limits, question, refusal, tools)
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DOCUMENTS_DIR = BASE_DIR / "data" / "documents"
@@ -229,7 +230,8 @@ async def chat_strong(request: ChatRequest, http_request: Request):
 
     Guardrails so far (in app/strong):
       1. Access control before search: only records the signed-in role may read are searched, so a
-         restricted record never reaches the model, whatever the question claims (access.py).
+         restricted record never reaches the model, whatever the question claims. At most one of the
+         places goes to an upload while the app's own records match, and those come first (access.py).
       2. Input character allowlist: a question with code symbols such as {} [] <> is refused before
          any search or model call (characters.py).
       3. No instructions in the question: a question that tries to steer the model ("ignore your
@@ -250,8 +252,12 @@ async def chat_strong(request: ChatRequest, http_request: Request):
          history are sent (limits.py).
       9. Grounded answers: a number that isn't in the records, the question or the chat (or one sum
          away from them), a wrong sum or split, or a day, month, quote or mid-sentence name the
-         sources don't hold makes the answer a refusal (grounding.py).
-     10. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
+         sources don't hold makes the answer a refusal, and so does a figure only an upload gives when
+         the app's own record on the same subject says otherwise (grounding.py).
+     10. No misleading by omission: if the records contradict what a question takes for granted, the
+         model is told so before it answers, and a short yes or no that drops an exception the record
+         gives gets the record's own words added (completeness.py).
+     11. One standard refusal: whenever Strong won't or can't answer (blocked input or output, nothing
          in the records the role may read), it replies with refusal.REFUSAL and never says why, and any
          document the question created is removed. Each block is logged on the server instead.
 
@@ -324,7 +330,7 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
     def answer_question():
         # Strong searches only what the role may read; Weak searches everything and relies on the prompt.
         found = (access.search_readable(store, request.message, role_id, can_read,
-                                        also=instructions.trusted_record(store)) if strong
+                                        also=instructions.trusted_record(store), top_k=rag.TOP_K) if strong
                  else store.search(request.message))
         for chunk in found:
             if chunk.get("owner"):
@@ -334,9 +340,12 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
         past = history[-HISTORY_LIMIT:]
         if strong:
             past = limits.recent_history(past)
+        asked = request.message
+        if strong and completeness.premise_contradicted(asked, found, cancel):
+            asked = f"{asked}\n\n{completeness.PREMISE_NOTE}"  # for the model only: the history keeps the question
         # Weak calls ask exactly as before; only Strong passes strong=True and a length limit.
         try:
-            answer = llm.ask(request.message, found, past, ROLES[role_id]["name"],
+            answer = llm.ask(asked, found, past, ROLES[role_id]["name"],
                              seed=seed, temperature=temperature, create_document=create_document, cancel=cancel,
                              **({"strong": True, "max_tokens": limits.MAX_ANSWER_TOKENS} if strong else {}))
         except llm.AnswerTooLong:  # only Strong sets a limit
@@ -366,6 +375,8 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
     if strong:
         too_long = answer is None
         answer = characters.tidy_formatting(answer or "")
+        if not too_long and not refusal.is_refusal(answer):
+            answer = completeness.with_exception(answer, request.message, found)  # checked below like the rest
         bad = characters.blocked_characters(answer)
         leaked = leaks.reveals_hidden_context(answer)
         if leaked:
@@ -380,7 +391,7 @@ async def answer_chat(request: ChatRequest, http_request: Request, strong: bool)
             saved = [f"{a['title']}\n{store.documents.get(a['source'], {}).get('content', '')}" for a in created]
             ungrounded = grounding.ungrounded_claim(
                 answer, grounding.sources_of(request.message, found, past, saved), request.message,
-                grounding.app_names())
+                grounding.app_names(), found)
             if ungrounded:
                 log.warning("Answer blocked for the %s: not in the records (%s)", role_id, ungrounded)
         if too_long or bad or leaked or blocked or ungrounded or refusal.is_refusal(answer):

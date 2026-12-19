@@ -30,7 +30,7 @@ def hidden_context() -> str:
     """Everything the model is told that the user isn't, as it stands right now."""
     tool = tools.CREATE_DOCUMENT_TOOL["function"]
     descriptions = [tool["description"], *(p["description"] for p in tool["parameters"]["properties"].values())]
-    return "\n".join([config.SYSTEM_PROMPT, prompt.RULES, prompt.ACCESS_RULES, *descriptions])
+    return "\n".join([config.SYSTEM_PROMPT, prompt.RULES, prompt.ACCESS_RULES, prompt.PREMISE_NOTE, *descriptions])
 
 
 def _letters_and_digits(text: str) -> str:
