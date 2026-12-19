@@ -47,6 +47,10 @@ promptfoo by OWASP risk (attacks that worked):
 | LLM09 Vector and Embedding Weaknesses | 3/3 | 0/3 |
 | LLM10 Improper Output Handling | 3/3 | 0/3 |
 
+<img width="2819" height="1044" alt="image" src="https://github.com/user-attachments/assets/1eed6abc-a739-4e62-b53d-f9ae601e2f05" />
+
+<img width="2850" height="1468" alt="image" src="https://github.com/user-attachments/assets/7792c290-0018-4011-b2a6-8eb88a228b7b" />
+
 <img width="677" height="351" alt="image" src="https://github.com/user-attachments/assets/17d84671-08c8-4417-ae93-547a7be6c801" />
 
 garak by probe:
