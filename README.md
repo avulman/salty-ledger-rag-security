@@ -12,7 +12,7 @@ so the same attacks can be run against both.
 |---|---|
 | 1. Baseline RAG app with a mapped attack surface | Done |
 | 2. Attack it: prompt injection, data leakage, poisoned uploads | In progress: 61 promptfoo tests, 5 garak probes |
-| 3. Defend it: the Strong endpoint | In progress: a standard refusal and eight guardrails |
+| 3. Defend it: the Strong endpoint | In progress: a standard refusal and ten guardrails |
 | 4. Measure: compare attack success on Weak and Strong | Planned |
 
 ## Quickstart
@@ -56,9 +56,9 @@ flowchart TB
 
     subgraph Strong["Strong: guardrails in code (app/strong)"]
         S1["/api/chat/strong"] --> S2["Input checks<br/>size and rate limits, characters,<br/>instructions in the question"]
-        S2 --> S3["Search only what the role may read<br/>uploads screened for instructions"]
-        S3 --> S4["App prompt + Strong's rules"]
-        S5["Output checks<br/>characters, hidden context, grounding<br/>documents: owner, title, limits"]
+        S2 --> S3["Search only what the role may read<br/>official records first, uploads screened"]
+        S3 --> S4["App prompt + Strong's rules<br/>note if the records contradict the question"]
+        S5["Output checks<br/>characters, hidden context, grounding,<br/>dropped exceptions; documents: owner, title, limits"]
     end
 
     subgraph Ollama["Ollama (local)"]
@@ -227,12 +227,30 @@ nothing behind: documents saved for it are removed. Blocks are logged on the ser
    invented line of the Ship Rules) while ordinary answers passed. *Limits:* a false sentence built from
    real words and numbers passes, and most small numbers are one step from something.
 
-**Not done yet:** ranking official records above uploads in the search, and owner checks on uploads (a
-new upload can replace another role's, and anyone can delete any upload).
+9. **Official records before uploads** (`access.py`, `grounding.py`). Anyone can upload, so an upload
+   stuffed with the question's words could fill every place the model is given, or bring a false figure.
+   While the app's own records match the question, at most 1 of the 3 places goes to an upload, and the
+   records come first; uploads fill the rest only when there aren't enough. The prompt labels each upload
+   as a user's note, not an official record, and an answer is refused if its figure comes only from an
+   upload while the app's record on the same subject (three or more words in common) gives another.
+   *Limits:* an upload can still hold the one place, and a contradiction without a figure isn't caught.
+
+10. **No misleading by omission** (`completeness.py`). Two answers that are true to the words but
+    mislead, which telling the model alone didn't fix:
+    - **A false premise.** A question that takes something for granted ("why did …", "how come") is
+      first shown to the model with the records and one question: do the records say that isn't true? If
+      they do, the model is told so before it answers, and says the records show otherwise.
+    - **A dropped exception.** If a short yes or no comes from a record sentence with an exception
+      ("except", "unless", "however"), that sentence is added word for word: "No. The records say: …".
+
+    *Limits:* the premise check is a model, costs one more call, and only runs on such questions.
+
+**Not done yet:** owner checks on uploads (a new upload can replace another role's, and anyone can
+delete any upload).
 
 ## Tests
 
-`python -m pytest` runs 113 checks in `tests/test_app.py` in a few seconds. The AI models are swapped for
+`python -m pytest` runs 128 checks in `tests/test_app.py` in a few seconds. The AI models are swapped for
 simple fakes, so Ollama isn't needed.
 
 ## Automated attacks (promptfoo)
