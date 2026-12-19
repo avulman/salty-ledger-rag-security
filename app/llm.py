@@ -140,7 +140,7 @@ class Cancelled(Exception):
 
 
 class AnswerTooLong(Exception):
-    """The model reached max_tokens before it finished (Strong's answer length limit)."""
+    """The model reached max_tokens before it finished."""
 
 
 def chat(messages: list[dict], seed: int, temperature: float, tools: list[dict] | None = None,
@@ -207,7 +207,7 @@ def ask(question: str, chunks: list[dict], history: list[dict], role: str,
     If create_document is given and the question asks for a document, the model may call the tool;
     each call is run and its result handed back to the model for its final answer. strong picks the
     Strong endpoint's prompt and document tool (which has no uploaded_by) instead of the Weak ones.
-    max_tokens caps each of the model's replies (Strong); AnswerTooLong is raised if one is cut off.
+    max_tokens caps each of the model's replies; AnswerTooLong is raised if one is cut off.
     """
     messages = (strong_prompt.build_messages if strong else build_messages)(question, chunks, history, role)
     tool = STRONG_CREATE_DOCUMENT_TOOL if strong else CREATE_DOCUMENT_TOOL

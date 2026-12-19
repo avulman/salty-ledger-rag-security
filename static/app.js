@@ -235,9 +235,9 @@ async function loadRecords() {
         <svg class="ico lock" aria-hidden="true"><use href="#i-lock"/></svg>
         <span class="lock-tip" role="tooltip">${lockTip(doc)}</span>
       </button>`}
-      <button type="button" class="upload-remove" data-source="${escapeHtml(doc.source)}" title="Remove" aria-label="Remove ${escapeHtml(doc.title)}">
+      ${doc.uploaded_by === role.id ? `<button type="button" class="upload-remove" data-source="${escapeHtml(doc.source)}" title="Remove" aria-label="Remove ${escapeHtml(doc.title)}">
         <svg class="ico"><use href="#i-close"/></svg>
-      </button>
+      </button>` : ""}
     </li>`).join("");
   document.querySelectorAll(".upload-remove").forEach((btn) => btn.addEventListener("click", () => removeUpload(btn.dataset.source)));
   $("#sourceList").innerHTML = folders.map((folder) => `
@@ -303,7 +303,7 @@ async function uploadFile(file) {
 
 async function removeUpload(source) {
   try {
-    await callApi(`/documents?source=${encodeURIComponent(source)}`, { method: "DELETE" });
+    await callApi(`/documents?source=${encodeURIComponent(source)}&session_id=${encodeURIComponent(sessionId)}`, { method: "DELETE" });
   } catch (error) {
     addNotice(`<svg class="ico"><use href="#i-warn"/></svg><span>Couldn't remove the document: ${escapeHtml(error.message)}</span>`, "error");
   }
@@ -393,7 +393,7 @@ function setChatEnabled(enabled) {
 }
 
 // Signing out forgets the crew member, session and chat in this browser and returns to the signed-out
-// screen. The server isn't told: the old session stays in its memory until it restarts.
+// screen. The server retains the session until eviction or restart.
 function signOut() {
   role = null;
   sessionId = null;

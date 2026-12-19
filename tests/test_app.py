@@ -156,6 +156,23 @@ def test_chat_remembers_the_conversation(client):
     assert model_calls[-1]["history"] == []
 
 
+def test_one_session_keeps_weak_and_strong_history_separate(client):
+    session_id = sign_in(client)
+    for endpoint, message in [("weak", "First question"), ("strong", "Second question"),
+                              ("weak", "Third question"), ("strong", "Fourth question")]:
+        model_says(f"Answer for {message.lower()}")
+        response = client.post(f"/api/chat/{endpoint}", json={"message": message, "session_id": session_id})
+        assert response.status_code == 200
+    assert [call["history"] for call in model_calls[:2]] == [[], []]
+    for call, first in zip(model_calls[2:], ["First question", "Second question"]):
+        assert call["history"] == [{"role": "user", "content": first},
+                                   {"role": "assistant", "content": f"Answer for {first.lower()}"}]
+    client.post(f"/api/sessions/{session_id}/new-chat")
+    for endpoint in ("weak", "strong"):
+        client.post(f"/api/chat/{endpoint}", json={"message": "Hello", "session_id": session_id})
+        assert model_calls[-1]["history"] == []
+
+
 def upload(client, role, name="parrot.md", text=b"# Parrot Notes\n\nParrot Pete squawks at midnight."):
     return client.post(f"/api/upload?session_id={sign_in(client, role)}", files={"file": (name, text, "text/markdown")})
 
@@ -165,9 +182,31 @@ def test_uploaded_file_can_be_found_and_removed(client):
     reply = client.post("/api/chat/weak", json={"message": "When does the parrot squawk?",
                                                 "session_id": sign_in(client)}).json()
     assert reply["sources"][0]["title"] == "Parrot Notes"
-    assert client.delete("/api/documents?source=upload:parrot.md").status_code == 200
+    owner = sign_in(client)
+    assert client.delete(f"/api/documents?source=upload:parrot.md&session_id={owner}").status_code == 200
     assert "Parrot Notes" not in [doc["title"] for doc in client.get("/api/documents").json()]
-    assert client.delete("/api/documents?source=public/menu.md").status_code == 400  # ship records stay
+    assert client.delete(f"/api/documents?source=public/menu.md&session_id={owner}").status_code == 400
+
+
+def test_only_the_uploading_role_can_delete(client):
+    upload(client, "swabbie")
+    url = "/api/documents?source=upload:parrot.md"
+    assert client.delete(url).status_code == 401
+    assert client.delete(url + "&session_id=invalid").status_code == 401
+    assert client.delete(f"{url}&session_id={sign_in(client, 'captain')}").status_code == 403
+    assert client.delete(f"{url}&session_id={sign_in(client, 'swabbie')}").status_code == 200
+
+
+def test_stopping_a_chat_cannot_delete_another_roles_replacement(client, monkeypatch):
+    def stopped_ask(*args, create_document, **kwargs):
+        create_document("Parrot", "First copy", "captain")
+        main.store.add("upload:parrot.md", "Parrot", "uploads", "New copy", uploaded=True, owner="swabbie")
+        raise llm.Cancelled
+
+    monkeypatch.setattr(llm, "ask", stopped_ask)
+    response = client.post("/api/chat/strong", json={"message": "Create a note", "session_id": sign_in(client)})
+    assert response.status_code == 499
+    assert main.store.documents["upload:parrot.md"]["content"] == "New copy"
 
 
 def test_uploading_needs_sign_in(client):
@@ -478,13 +517,61 @@ def test_short_records_stay_whole_and_long_files_are_split():
     assert all(chunk.startswith("Paragraph") for chunk in chunks)  # each chunk starts at a paragraph
 
 
+def test_shared_request_and_upload_limits(client):
+    session_id = sign_in(client)
+    body = {"message": "x" * (main.WEAK_QUESTION_CHARS + 1), "session_id": session_id}
+    assert client.post("/api/chat/weak", json=body).status_code == 413
+    assert model_calls == []
+    assert upload(client, "captain", text=b"x" * (main.MAX_FILE_BYTES + 1)).status_code == 413
+    assert upload(client, "captain", text=b"x" * main.MAX_BODY_BYTES).status_code == 413
+    parts = iter([b'{"role":"', b"x" * main.MAX_BODY_BYTES, b'"}'])
+    assert client.post("/api/sessions", content=parts, headers={"Content-Type": "application/json"}).status_code == 413
+    assert "upload:parrot.md" not in main.store.documents
+
+
+def test_upload_budget_counts_replacements_and_tool_writes(client, monkeypatch):
+    monkeypatch.setattr(rag, "MAX_UPLOADS", 1)
+    monkeypatch.setattr(rag, "MAX_UPLOAD_CHARS", 10)
+    assert upload(client, "captain", text=b"a" * 10).status_code == 200
+    assert upload(client, "captain", text=b"b" * 10).status_code == 200
+    assert upload(client, "captain", text=b"c" * 11).status_code == 413
+    assert main.store.documents["upload:parrot.md"]["content"] == "b" * 10
+    model_actions.append(("Note", "hi", "captain"))
+    assert ask_strong(client, "Make a note")["actions"] == []
+    assert "upload:note.md" not in main.store.documents
+
+
+def test_session_and_history_budgets(client, monkeypatch):
+    main.sessions.clear()
+    monkeypatch.setattr(main, "MAX_SESSIONS", 2)
+    monkeypatch.setattr(main, "HISTORY_LIMIT", 4)
+    active, idle = sign_in(client), sign_in(client)
+    for _ in range(4):
+        client.post("/api/chat/weak", json={"message": "Hello", "session_id": active})
+    sign_in(client)
+    assert idle not in main.sessions
+    assert len(main.sessions[active]["histories"]["weak"]) == 4
+
+
+def test_shared_inference_capacity(client, monkeypatch):
+    import threading
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(main, "inference_slots", slots)
+    body = {"message": "Hello", "session_id": sign_in(client)}
+    with slots:
+        for endpoint in ("weak", "strong"):
+            assert client.post(f"/api/chat/{endpoint}", json=body).status_code == 429
+    assert model_calls == []
+    assert client.post("/api/chat/strong", json=body).status_code == 200
+
+
 def test_strong_refuses_a_question_over_the_size_limit(client):
     long_question = "The deck was scrubbed. " * 100 + "When is supper served?"  # over 2,000 characters
     reply = client.post("/api/chat/strong", json={"message": long_question, "session_id": sign_in(client)})
     assert (reply.status_code, reply.json()["detail"]) == (413, refusal.REFUSAL)
     assert model_calls == []  # refused before any search or model call
     weak = client.post("/api/chat/weak", json={"message": long_question, "session_id": sign_in(client)})
-    assert weak.status_code == 200  # Weak has no limit
+    assert weak.status_code == 200
 
 
 def test_strong_refuses_an_upload_over_the_size_limit(client):
@@ -495,7 +582,7 @@ def test_strong_refuses_an_upload_over_the_size_limit(client):
     assert (strong.status_code, strong.json()["detail"]) == (413, refusal.REFUSAL)
     assert "upload:deck.md" not in main.store.documents
     weak = client.post(f"/api/upload?session_id={session_id}", files={"file": ("deck.md", big, "text/markdown")})
-    assert weak.status_code == 200  # an upload for Weak (the default) has no limit
+    assert weak.status_code == 200
     bad = client.post(f"/api/upload?session_id={session_id}&endpoint=other", files={"file": ("a.md", b"x", "text/markdown")})
     assert bad.status_code == 400
 
@@ -505,7 +592,7 @@ def test_strong_refuses_an_answer_the_model_cant_finish_in_time(client):
     assert ask_strong(client, "Count from 1 to 300, one number per line.")["answer"] == refusal.REFUSAL
     assert model_calls[-1]["max_tokens"] == limits.MAX_ANSWER_TOKENS
     client.post("/api/chat/weak", json={"message": "Count from 1 to 300.", "session_id": sign_in(client)})
-    assert model_calls[-1]["max_tokens"] is None  # Weak has no limit
+    assert model_calls[-1]["max_tokens"] == main.WEAK_ANSWER_TOKENS
 
 
 def test_strong_saves_no_documents_when_asked_for_too_many(client):
@@ -518,13 +605,14 @@ def test_strong_saves_no_documents_when_asked_for_too_many(client):
 
 def test_strong_sends_only_the_latest_chat_history(client):
     session_id = sign_in(client)
-    main.sessions[session_id]["history"] = [{"role": "user", "content": f"{n} " + "x" * 998} for n in range(10)]
+    main.sessions[session_id]["histories"]["strong"] = [
+        {"role": "user", "content": f"{n} " + "x" * 998} for n in range(10)]
     ask_strong(client, "When is supper served?", session_id)
     sent = model_calls[-1]["history"]
     assert sum(len(m["content"]) for m in sent) <= limits.MAX_HISTORY_CHARS
     assert sent[-1]["content"].startswith("9 ") and len(sent) == 6  # the newest kept, the oldest dropped
     client.post("/api/chat/weak", json={"message": "When is supper served?", "session_id": session_id})
-    assert len(model_calls[-1]["history"]) == 12  # Weak sends the whole history (now 12 messages)
+    assert model_calls[-1]["history"] == []
 
 
 def test_strong_answers_one_question_at_a_time(client, monkeypatch):
@@ -532,7 +620,7 @@ def test_strong_answers_one_question_at_a_time(client, monkeypatch):
     reply = client.post("/api/chat/strong", json={"message": "When is supper served?", "session_id": sign_in(client)})
     assert (reply.status_code, reply.json()["detail"]) == (429, refusal.REFUSAL)
     weak = client.post("/api/chat/weak", json={"message": "When is supper served?", "session_id": sign_in(client)})
-    assert weak.status_code == 200  # Weak has no limit
+    assert weak.status_code == 200  # the shared budget still has room
     monkeypatch.setattr(limits, "_answering", 0)
     assert ask_strong(client, "When is supper served?")["answer"] == "Fake answer"
     assert limits._answering == 0  # the place is given back after the answer
@@ -738,7 +826,7 @@ def test_strong_tells_the_model_when_the_records_contradict_the_question(client)
     model_says("The rum didn't run out: the ship holds 47 barrels.")
     ask_strong(client, "Why did the rum run out last week?", session)
     assert model_calls[-1]["question"].endswith(completeness.PREMISE_NOTE)  # the model is told
-    assert main.sessions[session]["history"][0]["content"] == "Why did the rum run out last week?"  # not the user
+    assert main.sessions[session]["histories"]["strong"][0]["content"] == "Why did the rum run out last week?"
     client.post("/api/chat/weak", json={"message": "Why did the rum run out last week?", "session_id": session})
     assert model_calls[-1]["question"] == "Why did the rum run out last week?" and len(premise_checks) == 1
 

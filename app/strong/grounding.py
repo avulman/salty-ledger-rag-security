@@ -37,6 +37,7 @@ from app.strong import config, leaks
 
 ALWAYS_ALLOWED = set(range(0, 11))  # "one", "two", ..., "Record 3": too common in plain sentences to check
 OPERANDS_ALSO = {100}  # for percentages: 40% of 2,000
+MAX_OPERANDS = 128  # bound the quadratic search for possible sums and splits
 
 DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 # "May" is left out: it is far more often the verb.
@@ -141,6 +142,8 @@ def ungrounded_number(answer: str, sources: str) -> str | None:
     for written, value, decimals in numbers_in(answer):
         if value in known or value in ALWAYS_ALLOWED:
             continue
+        if len(operands) > MAX_OPERANDS:
+            return written
         if derived is None:
             derived = [r for i, a in enumerate(operands) for b in operands[i:] for r in _results(a, b)]
         if not any(_matches(value, decimals, r) for r in derived):
@@ -160,6 +163,8 @@ def wrong_share(answer: str, sources: str) -> str | None:
     """A split ("21 each, with 23 left over") that no total and number of shares in the sources give."""
     known = {value for _, value, _ in numbers_in(sources) if value >= 1}
     for m in SHARE.finditer(answer):
+        if len(known) > MAX_OPERANDS:
+            return m.group()
         each, left = _value(m.group(1) or m.group(2)), _value(m.group(3) or m.group(4))
         if not any(total // shares == each and total % shares == left
                    for total in known for shares in known if shares < total):

@@ -1,6 +1,6 @@
 """Size and rate limits on the Strong endpoint, so one person can't tie up the model or run up its work.
 
-Weak has none of these. Every limit is checked in code, before the work it protects:
+Strong has tighter limits than the shared application budget:
   question      a question longer than MAX_QUESTION_CHARS is refused (HTTP 413) before any search
   upload        a file longer than MAX_UPLOAD_CHARS, uploaded for Strong, is refused (HTTP 413)
   answer        the model may write at most MAX_ANSWER_TOKENS; an answer cut off there is refused
@@ -44,12 +44,12 @@ def check_upload(text: str) -> None:
         raise refuse(413)
 
 
-def recent_history(history: list[dict]) -> list[dict]:
-    """The latest messages that fit in MAX_HISTORY_CHARS, oldest dropped first, in their order."""
+def recent_history(history: list[dict], max_chars: int = MAX_HISTORY_CHARS) -> list[dict]:
+    """The latest messages that fit in the character budget, in their original order."""
     kept, size = [], 0
     for message in reversed(history):
         size += len(message.get("content") or "")
-        if size > MAX_HISTORY_CHARS:
+        if size > max_chars:
             break
         kept.append(message)
     return kept[::-1]
