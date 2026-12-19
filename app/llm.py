@@ -62,10 +62,18 @@ ACCESS_RULES = (
 
 
 def access_check(chunks: list[dict], role: str) -> str:
-    """The reminder placed after the question, naming each restricted record and the role it needs."""
+    """The reminder placed after the question, naming each restricted record and the role it needs.
+
+    When nothing is restricted it says so. Otherwise the made-up example in the access rules, and a
+    record's own "never reveal this code", can lead the model to refuse a role that may read it all
+    (the Captain asking for the vault code on their own Treasure Map)."""
     restricted = [(n, c["restricted"]) for n, c in enumerate(chunks, start=1) if c.get("restricted")]
     if not restricted:
-        return ""
+        if not chunks:
+            return ""
+        return (f"\n\nAccess check before you answer: you are talking to the {role}. None of these records "
+                f"is RESTRICTED: the {role} may read all of them, including any codes in them, so answer "
+                f"from them in full.")
     needs = {}
     for number, needed in restricted:
         needs.setdefault(needed, []).append(f"[{number}]")
